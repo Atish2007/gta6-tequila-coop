@@ -1,0 +1,168 @@
+diff --git a/apps/larp/src/hooks.rs b/apps/larp/src/hooks.rs
+index 17c6dae..c9da5af 100644
+--- a/apps/larp/src/hooks.rs
++++ b/apps/larp/src/hooks.rs
+@@ -3396,8 +3396,16 @@ pub fn first_person(blake3_hex: &str, base: usize) {
+     } {
+         Ok(()) => {
+             tracing::debug!("hook: the camera selector at title+{:#x} (first-person view, F7 or the menu)", f.rva);
+-            // SAFETY: same idle, hash-identified image as the selector above.
+-            unsafe { crate::first_person_fov::install(blake3_hex, base) };
++            // COOP (TEQUILA_COOP=1): reserve the scene-camera publication for the co-op
++            // core by NOT installing the host's first-person FOV/lens override. The
++            // selector hook above stays; only the lens override that would redirect the
++            // publisher is skipped. With the flag unset this is byte-identical to stock.
++            if std::env::var_os("TEQUILA_COOP").as_deref() == Some(std::ffi::OsStr::new("1")) {
++                tracing::info!("COOP camera: scene publisher reserved for the co-op core; first-person FOV override inactive");
++            } else {
++                // SAFETY: same idle, hash-identified image as the selector above.
++                unsafe { crate::first_person_fov::install(blake3_hex, base) };
++            }
+         }
+         Err(e) => tracing::warn!("hook: the camera selector at title+{:#x} not placed: {e}; the first-person option does nothing", f.rva),
+     }
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+index 3de6efa..d6c6ff7 100644
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -20,6 +20,7 @@ mod pieces;
+ mod poolfix;
+ mod poolfull;
+ mod rain;
++mod scripthook_host;
+ #[cfg_attr(not(test), allow(dead_code))] // Pool constants and refusal counters used by the stub tests.
+ mod record_room;
+ mod run;
+diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
+index 12a0e30..93e2a31 100644
+--- a/apps/larp/src/run.rs
++++ b/apps/larp/src/run.rs
+@@ -553,6 +553,8 @@ pub fn run(
+     // Title image mapping, TLS rewrites, import binding, and all Tequila hooks
+     // are complete while no title thread runs yet. Load deferred native mods
+     // and plugin hosts now so they see the final image without racing hooks.
++    // COOP: load the hosted co-op core before deferred mods (if TEQUILA_COOP=1 and build matches).
++    crate::scripthook_host::start(title_dir, image.base(), image.info().size_of_image as u64, image.info().timestamp);
+     deferred_mods.load();
+     // SAFETY: imports are bound; from here on we run title code.
+     let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
+diff --git a/apps/larp/src/scripthook_host.rs b/apps/larp/src/scripthook_host.rs
+new file mode 100644
+index 0000000..80b6be6
+--- /dev/null
++++ b/apps/larp/src/scripthook_host.rs
+@@ -0,0 +1,113 @@
++//! Hosted co-op core startup.
++//!
++//! Loads `shvi_core.dll` and invokes its hosted entry point with the mapped
++//! image info. Gated by `TEQUILA_COOP=1` and the expected build timestamp
++//! (GTA VI 1.0.2.1). If the core is missing or fails, logs and continues;
++//! with the flag unset this module does nothing, so stock behavior is unchanged.
++
++#[cfg(windows)]
++use std::os::windows::ffi::OsStrExt;
++
++#[cfg(windows)]
++mod ffi {
++    use std::ffi::c_void;
++    pub type HMODULE = *mut c_void;
++    pub type FARPROC = *mut c_void;
++    #[link(name = "kernel32")]
++    unsafe extern "system" {
++        pub fn LoadLibraryExW(lpLibFileName: *const u16, hFile: *mut c_void, dwFlags: u32) -> HMODULE;
++        pub fn GetProcAddress(hModule: HMODULE, lpProcName: *const u8) -> FARPROC;
++        pub fn FreeLibrary(hLibModule: HMODULE) -> i32;
++    }
++    pub const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
++}
++
++/// Hosted startup payload passed to the co-op core. Layout is validated at
++/// runtime once the real core is built (matches the SHVI hosted ABI).
++#[cfg(windows)]
++#[repr(C)]
++struct TitleInfo {
++    struct_size: u32,
++    version: u32,
++    image_base: *mut std::ffi::c_void,
++    image_size: u64,
++    exe_path: *const u16,
++}
++
++#[cfg(windows)]
++type HostedStart = unsafe extern "system" fn(*const TitleInfo) -> i32;
++
++#[cfg(windows)]
++pub(crate) fn start(title_dir: &std::path::Path, base: usize, size: u64, timestamp: u32) {
++    const SUPPORTED_TIMESTAMP: u32 = 1_794_606_036; // GTA VI build 1.0.2.1
++    if std::env::var_os("TEQUILA_COOP").as_deref() != Some(std::ffi::OsStr::new("1")) {
++        return;
++    }
++    if timestamp != SUPPORTED_TIMESTAMP {
++        tracing::warn!("scripthook_host: unsupported title timestamp {timestamp} (expected {SUPPORTED_TIMESTAMP}); co-op core not loaded");
++        return;
++    }
++
++    // Co-op runtime (core DLL, natives, plugins, coop.ini) lives in
++    // `coop-runtime/shvi` beside the host when present; else the title dir.
++    let host_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
++    let shvi_dir = host_dir.as_ref().map(|d| d.join("coop-runtime").join("shvi")).filter(|d| d.exists());
++    let base_dir = shvi_dir.unwrap_or_else(|| title_dir.to_path_buf());
++
++    let dll = [base_dir.join("shvi_core.dll"), title_dir.join("shvi_core.dll")]
++        .into_iter()
++        .find(|p| p.exists());
++    let Some(dll) = dll else {
++        tracing::warn!("scripthook_host: shvi_core.dll not found; co-op core not loaded");
++        return;
++    };
++
++    let wide: Vec<u16> = dll.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
++    // SAFETY: `wide` is nul-terminated and the flags are valid.
++    let module = unsafe { ffi::LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), ffi::LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) };
++    if module.is_null() {
++        tracing::warn!("scripthook_host: LoadLibraryExW failed for {}", dll.display());
++        return;
++    }
++
++    // SAFETY: `module` is loaded and the export name is a nul-terminated C string.
++    let entry = unsafe { ffi::GetProcAddress(module, b"victory_on_title_mapped\0".as_ptr()) };
++    if entry.is_null() {
++        // SAFETY: no exported function was called; this is our loader reference.
++        unsafe { ffi::FreeLibrary(module) };
++        tracing::warn!("scripthook_host: shvi_core.dll has no hosted startup export");
++        return;
++    }
++
++    // Point the core at the co-op runtime directory so it finds natives/plugins.
++    // The core derives its data root as parent(exe_path)\shvi, so the fake
++    // title path must sit one level ABOVE the folder holding shvi_core.dll.
++    // Otherwise the core looks in shvi\shvi\ and finds no natives or plugins.
++    let fake_root = dll.parent().and_then(|p| p.parent()).unwrap_or(title_dir);
++    let exe_path = fake_root.join("game_scarlett_master.exe");
++    let path_wide: Vec<u16> = exe_path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
++    let path_leak: &'static [u16] = Box::leak(path_wide.into_boxed_slice());
++
++    let info = TitleInfo {
++        struct_size: std::mem::size_of::<TitleInfo>() as u32,
++        version: 1,
++        image_base: base as *mut std::ffi::c_void,
++        image_size: size,
++        exe_path: path_leak.as_ptr(),
++    };
++
++    // SAFETY: the export implements the hosted ABI and the mapped image stays
++    // alive for the lifetime of the process.
++    let hosted: HostedStart = unsafe { std::mem::transmute(entry) };
++    let result = unsafe { hosted(&info) };
++    if result == 0 {
++        tracing::info!("scripthook_host: co-op core accepted hosted startup (base={base:#x}, size={size:#x})");
++    } else {
++        tracing::warn!("scripthook_host: co-op core rejected hosted startup with code {result}");
++    }
++}
++
++#[cfg(not(windows))]
++pub(crate) fn start(_title_dir: &std::path::Path, _base: usize, _size: u64, _timestamp: u32) {
++    // Co-op core is Windows-only.
++}
+\ No newline at end of file
