@@ -3,5 +3,6 @@
 !/scripts/
 !/patches/
 !/docs/
+!/.github/
 !/LICENSE
 !/README.md
