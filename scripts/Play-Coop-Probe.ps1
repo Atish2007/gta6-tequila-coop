@@ -18,7 +18,7 @@ $stamp   = Get-Date -Format 'yyyyMMdd-HHmmss'
 $LogDir  = Join-Path $Project "reports\probe-$stamp"
 
 $Expected = @{
-    'tequila-coop.exe'                          = '8E69ED1CC2F35C409E9BECAA1D4C2C2AE307BC431C8F5D67DE2FD00FFC6C95DF'
+    'tequila-coop.exe'                          = 'D77353A1696B09574F27E55BE8382C7A6BEA79A355A5555CE7D20BC08B66C5F0'
     'coop-runtime\shvi\shvi_core.dll'           = '2CA2B33326795F7266D4F0DF539D3C00C977C483A1B3D1A6B95EB7ADAE3A4C2A'
     'coop-runtime\shvi\coop.ini'                = '18D20419AFC8C38F717F102EC8DFE7EFB71DC3E42D4F10C6088114DD36C1E4FE'
     'coop-runtime\shvi\natives\1794606036.json' = '4CF36D398780C4BC669EB61CEBBCDF2D92EB7C75423119FA1D4561264198F4F7'

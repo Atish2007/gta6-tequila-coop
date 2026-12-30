@@ -225,3 +225,22 @@ ADR-0002 native-call ABI; exact source line numbers; baseline exe SHA256; 8 GB-c
 - Last perf line: [13:39:38.152] coop perf: overlay submitted=1232 idle=0 mean_us=119.1 session_peak_us=445773 script samples=300 mean_us=471.8 peak_us=8286
 - Environment notes: TrueKeys disabled via .bak renames (reversible); frame_generation=off in the
   isolated run profile; LARP_SHOWN_TIMES unset in this run (watcher-off verdict line is expected).
+
+## PROBE CRASH ROOT-CAUSE â€” 2026-12-30 (repro matrix R0/R1/R2)
+- R0 (no clones, 10 min): clean. R1 (late spawn, P1 killed, P2 far): +1 crash
+  (write 0x0 @ larp-image+0x2215c35) during protagonist transition, pre-reunion.
+- R2 (late spawn, 2Ã— P1 killed, auto-reunite completed, camera on/off): clean.
+- Original 2 crashes: early spawn (36â€“39s). Two triggers, one root theme:
+  probe clone lifecycle unsynchronized with world/player transitions.
+- Our infrastructure (host/core/overlay/input bridge) exonerated by R0+R2.
+- Docs: KNOWN-ISSUES.md, PROBE-PROTOCOL.md. Next: own plugin with explicit FSM.
+
+## M2-INPUT-BRIDGE VERIFIED - 2026-12-30
+- Host sha256 D77353A1696B09574F27E55BE8382C7A6BEA79A355A5555CE7D20BC08B66C5F0 : 7-file patch adds the 96-byte shared input page,
+  CoopSlots routing, P1 isolation + device assignment, rumble targeting,
+  mnk gates, F8 released. cargo test -p larp-hle --lib coop passed pre-deploy.
+- User-confirmed in-game: P1 device selectable; other devices no longer leak into P1.
+- Core sha256 2CA2B33326795F7266D4F0DF539D3C00C977C483A1B3D1A6B95EB7ADAE3A4C2A (vtable overlay fix, 9/11 WARP vs pristine 0/11).
+- Crash root-cause of the PRIOR-ART probe documented (KNOWN-ISSUES.md,
+  PROBE-PROTOCOL.md); repro matrix R0/R1/R2 captured under reports/repro-*.
+- Worktree changes committed on branch coop/m1-host-input.
