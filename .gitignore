@@ -4,5 +4,6 @@
 !/patches/
 !/docs/
 !/.github/
+!/.gitattributes
 !/LICENSE
 !/README.md

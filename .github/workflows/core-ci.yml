@@ -47,19 +47,27 @@ jobs:
           Copy-Item deps/source/scripthook-vi patched -Recurse
           $patchFile = Get-ChildItem patches -Filter 'shvi-overlay-vtable-*.patch' | Select-Object -First 1
           if (-not $patchFile) { throw 'vtable patch not found in patches/' }
+          # Normalize to LF, no BOM, at the workspace root. Immune to any
+          # autocrlf conversion the checkout may have applied to the file.
+          $raw = [IO.File]::ReadAllText($patchFile.FullName)
+          $raw = $raw -replace "`r`n", "`n"
+          [IO.File]::WriteAllText("$PWD/overlay.patch", $raw, [Text.UTF8Encoding]::new($false))
+          Get-Content overlay.patch -TotalCount 4 | ForEach-Object { Write-Host "  $_" }
           Push-Location patched
           git init -q
-          git apply --check --whitespace=error-all ../$($patchFile.Name)
+          $out = git apply --check --whitespace=error-all ../overlay.patch 2>&1
+          $out | ForEach-Object { Write-Host "  strict: $_" }
           if ($LASTEXITCODE -ne 0) {
-            Write-Host 'strict check failed (likely line endings); retrying tolerant'
-            git apply --check --ignore-whitespace ../$($patchFile.Name)
-            if ($LASTEXITCODE -ne 0) { throw 'patch does not apply to pristine source' }
-            git apply --ignore-whitespace ../$($patchFile.Name)
+            $out2 = git apply --check --ignore-whitespace ../overlay.patch 2>&1
+            $out2 | ForEach-Object { Write-Host "  tolerant: $_" }
+            if ($LASTEXITCODE -ne 0) { throw "patch does not apply: $out $out2" }
+            git apply --ignore-whitespace ../overlay.patch
           } else {
-            git apply ../$($patchFile.Name)
+            git apply ../overlay.patch
           }
           if ($LASTEXITCODE) { throw 'apply failed' }
           Pop-Location
+          Write-Host 'patched tree ready'
 
       - name: Build WARP test (baseline)
         run: |
