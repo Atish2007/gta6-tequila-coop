@@ -47,21 +47,16 @@ jobs:
           Copy-Item deps/source/scripthook-vi patched -Recurse
           $patchFile = Get-ChildItem patches -Filter 'shvi-overlay-vtable-*.patch' | Select-Object -First 1
           if (-not $patchFile) { throw 'vtable patch not found in patches/' }
-          $raw = Get-Content $patchFile.FullName -Raw
-          # normalize absolute local prefixes -> repo-relative (a/src/..., b/src/...)
-          $raw = $raw.Replace('C:/Arshia/GTA VI Co-oP/upstream/source/scripthook-vi/', '')
-          $raw = $raw.Replace('C:/Arshia/GTA VI Co-oP/work/core-src/scripthook-vi/', '')
-          Set-Content overlay.patch $raw -NoNewline
           Push-Location patched
           git init -q
-          git apply --check ../overlay.patch
-          if ($LASTEXITCODE) {
-            Write-Host 'strict check failed; retrying with --ignore-whitespace'
-            git apply --check --ignore-whitespace ../overlay.patch
-            if ($LASTEXITCODE) { throw 'patch does not apply to pristine source' }
-            git apply --ignore-whitespace ../overlay.patch
+          git apply --check --whitespace=error-all ../$($patchFile.Name)
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host 'strict check failed (likely line endings); retrying tolerant'
+            git apply --check --ignore-whitespace ../$($patchFile.Name)
+            if ($LASTEXITCODE -ne 0) { throw 'patch does not apply to pristine source' }
+            git apply --ignore-whitespace ../$($patchFile.Name)
           } else {
-            git apply ../overlay.patch
+            git apply ../$($patchFile.Name)
           }
           if ($LASTEXITCODE) { throw 'apply failed' }
           Pop-Location
