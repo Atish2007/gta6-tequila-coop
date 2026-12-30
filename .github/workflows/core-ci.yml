@@ -1,7 +1,7 @@
-# Core CI — build OUR patched ScriptHook VI core and gate the overlay WARP tests
-# BASELINE-RELATIVE: a failure that also fails on pristine source in the SAME
-# environment is a pre-existing limitation, not a regression. Any NEW failure
-# fails the job. Runs on GitHub's windows runner; no game, no GPU needed (WARP).
+# Core CI v4 — self-diagnosing: every failure emits its log tail as a PUBLIC
+# error annotation (##[error]), so the reviewer can read the real cause via the
+# API without log access. Builds with MSVC env + Ninja/NMake (no VS-version
+# guessing). Baseline-relative WARP gate unchanged.
 name: core-ci
 
 on:
@@ -30,87 +30,110 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      - name: Set up MSVC x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Define helpers
+        run: |
+          @'
+          function Esc([string]$s) { $s.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A') }
+          function Fail([string]$log, [string]$msg) {
+            $tail = ''
+            if ($log -and (Test-Path $log)) { $tail = (Get-Content $log -Tail 45 | Out-String) }
+            Write-Host ("##[error]" + (Esc "$msg`n--- log tail ---`n$tail"))
+            exit 1
+          }
+          function Pick-Generator {
+            if (Get-Command ninja -ErrorAction SilentlyContinue) { return 'Ninja' }
+            return 'NMake Makefiles'
+          }
+          '@ | Set-Content helpers.ps1
+          Write-Host ("generator will be: " + $(if (Get-Command ninja -ErrorAction SilentlyContinue) { 'Ninja' } else { 'NMake Makefiles' }))
+          cl 2>&1 | Select-Object -First 1 | ForEach-Object { Write-Host "cl: $_" }
 
       - name: Download + verify corresponding source (GPL)
         run: |
+          . ./helpers.ps1
           Invoke-WebRequest -Uri $env:CORE_ZIP_URL -OutFile core.zip
           $h = (Get-FileHash core.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($h -ne $env:CORE_ZIP_SHA) { throw "core source hash mismatch: $h" }
-          New-Item -ItemType Directory -Force -Path deps | Out-Null
+          if ($h -ne $env:CORE_ZIP_SHA) { Fail $null "core source hash mismatch: $h" }
+          New-Item -ItemType Directory -Force -Path deps, logs | Out-Null
           tar.exe -xf core.zip -C deps source/scripthook-vi source/minhook source/imgui source/zycore source/zydis
-          if ($LASTEXITCODE) { throw 'extract failed' }
+          if ($LASTEXITCODE) { Fail $null 'extract failed' }
 
       - name: Prepare baseline + patched trees
         run: |
+          . ./helpers.ps1
           Copy-Item deps/source/scripthook-vi baseline -Recurse
           Copy-Item deps/source/scripthook-vi patched -Recurse
           $patchFile = Get-ChildItem patches -Filter 'shvi-overlay-vtable-*.patch' | Select-Object -First 1
-          if (-not $patchFile) { throw 'vtable patch not found in patches/' }
-          # Normalize to LF, no BOM, at the workspace root. Immune to any
-          # autocrlf conversion the checkout may have applied to the file.
-          $raw = [IO.File]::ReadAllText($patchFile.FullName)
-          $raw = $raw -replace "`r`n", "`n"
+          if (-not $patchFile) { Fail $null 'vtable patch not found in patches/' }
+          $raw = [IO.File]::ReadAllText($patchFile.FullName) -replace "`r`n", "`n"
           [IO.File]::WriteAllText("$PWD/overlay.patch", $raw, [Text.UTF8Encoding]::new($false))
           Get-Content overlay.patch -TotalCount 4 | ForEach-Object { Write-Host "  $_" }
           Push-Location patched
           git init -q
-          $out = git apply --check --whitespace=error-all ../overlay.patch 2>&1
-          $out | ForEach-Object { Write-Host "  strict: $_" }
+          git apply --check --whitespace=error-all ../overlay.patch 2>&1 | Tee-Object ../logs/apply.log
           if ($LASTEXITCODE -ne 0) {
-            $out2 = git apply --check --ignore-whitespace ../overlay.patch 2>&1
-            $out2 | ForEach-Object { Write-Host "  tolerant: $_" }
-            if ($LASTEXITCODE -ne 0) { throw "patch does not apply: $out $out2" }
+            git apply --check --ignore-whitespace ../overlay.patch 2>&1 | Tee-Object ../logs/apply.log -Append
+            if ($LASTEXITCODE -ne 0) { Pop-Location; Fail logs/apply.log 'patch does not apply to pristine source' }
             git apply --ignore-whitespace ../overlay.patch
           } else {
             git apply ../overlay.patch
           }
-          if ($LASTEXITCODE) { throw 'apply failed' }
+          if ($LASTEXITCODE) { Pop-Location; Fail logs/apply.log 'apply failed' }
           Pop-Location
           Write-Host 'patched tree ready'
 
       - name: Build WARP test (baseline)
         run: |
-          cmake -S baseline -B build-base -G "Visual Studio 17 2022" -A x64 `
-            "-DFETCHCONTENT_SOURCE_DIR_MINHOOK=${{ github.workspace }}/deps/source/minhook" `
-            "-DFETCHCONTENT_SOURCE_DIR_IMGUI=${{ github.workspace }}/deps/source/imgui" `
-            "-DFETCHCONTENT_SOURCE_DIR_ZYCORE=${{ github.workspace }}/deps/source/zycore" `
-            "-DFETCHCONTENT_SOURCE_DIR_ZYDIS=${{ github.workspace }}/deps/source/zydis" `
-            -DFETCHCONTENT_FULLY_DISCONNECTED=ON
-          if ($LASTEXITCODE) { throw 'baseline configure failed' }
-          cmake --build build-base --config Release --target shvi_overlay_warp
-          if ($LASTEXITCODE) { throw 'baseline build failed' }
+          . ./helpers.ps1
+          $gen = Pick-Generator
+          cmake -S baseline -B build-base -G $gen -DCMAKE_BUILD_TYPE=Release `
+            "-DFETCHCONTENT_SOURCE_DIR_MINHOOK=$PWD/deps/source/minhook" `
+            "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$PWD/deps/source/imgui" `
+            "-DFETCHCONTENT_SOURCE_DIR_ZYCORE=$PWD/deps/source/zycore" `
+            "-DFETCHCONTENT_SOURCE_DIR_ZYDIS=$PWD/deps/source/zydis" `
+            -DFETCHCONTENT_FULLY_DISCONNECTED=ON 2>&1 | Tee-Object logs/base-configure.log
+          if ($LASTEXITCODE) { Fail logs/base-configure.log 'baseline configure failed' }
+          cmake --build build-base --target shvi_overlay_warp 2>&1 | Tee-Object logs/base-build.log
+          if ($LASTEXITCODE) { Fail logs/base-build.log 'baseline build failed' }
 
-      - name: Build WARP test + core DLL (patched, with co-op camera integration)
+      - name: Build WARP test + core DLL (patched, co-op camera integration)
         run: |
-          git clone --depth 1 --branch v2.2.0 https://github.com/vyksav/4PlayersCoop.git probe-repo
-          if ($LASTEXITCODE) { throw 'probe clone failed' }
-          cmake -S probe-repo/probe -B build-patched -G "Visual Studio 17 2022" -A x64 `
-            "-DSHVI_SOURCE_DIR=${{ github.workspace }}/patched" `
+          . ./helpers.ps1
+          git clone --depth 1 --branch v2.2.0 https://github.com/vyksav/4PlayersCoop.git probe-repo 2>&1 | Tee-Object logs/clone.log
+          if ($LASTEXITCODE) { Fail logs/clone.log 'probe clone failed' }
+          $gen = Pick-Generator
+          cmake -S probe-repo/probe -B build-patched -G $gen -DCMAKE_BUILD_TYPE=Release `
+            "-DSHVI_SOURCE_DIR=$PWD/patched" `
             -DLARP_BUILD_SHVI_CAMERA_CORE=ON `
-            "-DFETCHCONTENT_SOURCE_DIR_MINHOOK=${{ github.workspace }}/deps/source/minhook" `
-            "-DFETCHCONTENT_SOURCE_DIR_IMGUI=${{ github.workspace }}/deps/source/imgui" `
-            "-DFETCHCONTENT_SOURCE_DIR_ZYCORE=${{ github.workspace }}/deps/source/zycore" `
-            "-DFETCHCONTENT_SOURCE_DIR_ZYDIS=${{ github.workspace }}/deps/source/zydis" `
-            -DFETCHCONTENT_FULLY_DISCONNECTED=ON
-          if ($LASTEXITCODE) { throw 'patched configure failed' }
-          cmake --build build-patched --config Release --target shvi_overlay_warp
-          if ($LASTEXITCODE) { throw 'patched warp build failed' }
-          cmake --build build-patched --config Release --target larp_camera_core
-          if ($LASTEXITCODE) { throw 'core dll build failed' }
+            "-DFETCHCONTENT_SOURCE_DIR_MINHOOK=$PWD/deps/source/minhook" `
+            "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$PWD/deps/source/imgui" `
+            "-DFETCHCONTENT_SOURCE_DIR_ZYCORE=$PWD/deps/source/zycore" `
+            "-DFETCHCONTENT_SOURCE_DIR_ZYDIS=$PWD/deps/source/zydis" `
+            -DFETCHCONTENT_FULLY_DISCONNECTED=ON 2>&1 | Tee-Object logs/patched-configure.log
+          if ($LASTEXITCODE) { Fail logs/patched-configure.log 'patched configure failed' }
+          cmake --build build-patched --target shvi_overlay_warp 2>&1 | Tee-Object logs/patched-build.log
+          if ($LASTEXITCODE) { Fail logs/patched-build.log 'patched warp build failed' }
+          cmake --build build-patched --target larp_camera_core 2>&1 | Tee-Object logs/patched-core.log
+          if ($LASTEXITCODE) { Fail logs/patched-core.log 'core dll build failed' }
 
       - name: Baseline-relative WARP gate
         run: |
+          . ./helpers.ps1
           $modes = @('early','idle','creationonly','late','fp16','fault','drawfault','closefault','disable','stale','recreate')
-          $baseExe = 'build-base/Release/shvi_overlay_warp.exe'
-          $patchExe = 'build-patched/shvi/Release/shvi_overlay_warp.exe'
-          foreach ($p in @($baseExe, $patchExe)) {
-            if (-not (Test-Path $p)) { throw "test exe not found: $p" }
-          }
+          $baseExe = (Get-ChildItem build-base -Recurse -Filter shvi_overlay_warp.exe | Select-Object -First 1).FullName
+          $patchExe = (Get-ChildItem build-patched -Recurse -Filter shvi_overlay_warp.exe | Select-Object -First 1).FullName
+          if (-not $baseExe -or -not $patchExe) { Fail $null "test exe not found (base=$baseExe patched=$patchExe)" }
           function Run-Modes($exe) {
             $fails = @()
             foreach ($m in $modes) {
-              & $exe $m | Out-Host
+              & $exe $m 2>&1 | Tee-Object -FilePath logs/warp.log -Append | Out-Host
               if ($LASTEXITCODE -ne 0) { $fails += $m }
             }
             return ,$fails
@@ -124,23 +147,23 @@ jobs:
           $report += "baseline failures: " + ($(if ($bf.Count) { $bf -join ', ' } else { '(none)' }))
           $report += "patched  failures: " + ($(if ($pf.Count) { $pf -join ', ' } else { '(none)' }))
           $report += "NEW failures     : " + ($(if ($new.Count) { $new -join ', ' } else { '(none)' }))
-          $report | Set-Content warp-report.txt
+          $report | Set-Content logs/warp-report.txt
           $report | ForEach-Object { Write-Host $_ }
-          if ($new.Count -gt 0) { throw ("REGRESSION: new failures vs baseline: " + ($new -join ', ')) }
+          if ($new.Count -gt 0) { Fail logs/warp-report.txt ("REGRESSION: new failures vs baseline: " + ($new -join ', ')) }
           Write-Host 'GATE PASSED: no new failures vs baseline'
 
       - name: Hash + collect artifacts
         if: always()
         run: |
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          $dll = 'build-patched/shvi/Release/shvi_core.dll'
-          if (Test-Path $dll) {
+          $dll = (Get-ChildItem build-patched -Recurse -Filter shvi_core.dll -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          if ($dll) {
             Copy-Item $dll out/
             $h = (Get-FileHash $dll -Algorithm SHA256).Hash
             "$h  shvi_core.dll" | Set-Content out/SHA256SUMS.txt
             Write-Host "shvi_core.dll sha256: $h"
           }
-          if (Test-Path warp-report.txt) { Copy-Item warp-report.txt out/ }
+          if (Test-Path logs) { Copy-Item logs out/logs -Recurse -Force }
 
       - uses: actions/upload-artifact@v4
         if: always()
