@@ -15,3 +15,8 @@
   gate, native-actions gate, F8 released for the co-op menu).
 - Unit tests: cargo test -p larp-hle --lib coop passed before deploy.
 - New tequila-coop.exe sha256: D77353A1696B09574F27E55BE8382C7A6BEA79A355A5555CE7D20BC08B66C5F0 (previous backed up at backup/host-20261229-152026).
+
+## gta6_coop.asi step 2 (20261230-115255)
+- Our plugin (GPL-3.0): FSM + GameWorld via SDK trainer sample. x64 toolchain self-imported and verified.
+- gta6_coop.asi sha256: CF4F21C2E83D1587DB94EEC4A1292C01B95D22890B7AD8AFC292867788055262
+- story_probe.asi disabled so only our plugin runs.
