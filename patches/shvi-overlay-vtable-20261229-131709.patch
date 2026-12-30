@@ -1,7 +1,7 @@
-diff --git "a/C:\\Arshia\\GTA VI Co-oP\\upstream\\source\\scripthook-vi\\src\\core\\overlay_d3d12.cpp" "b/C:\\Arshia\\GTA VI Co-oP\\work\\core-src\\scripthook-vi\\src\\core\\overlay_d3d12.cpp"
+diff --git a/src/core/overlay_d3d12.cpp b/src/core/overlay_d3d12.cpp
 index e9b9ef5..f4099e2 100644
---- "a/C:\\Arshia\\GTA VI Co-oP\\upstream\\source\\scripthook-vi\\src\\core\\overlay_d3d12.cpp"	
-+++ "b/C:\\Arshia\\GTA VI Co-oP\\work\\core-src\\scripthook-vi\\src\\core\\overlay_d3d12.cpp"	
+--- a/src/core/overlay_d3d12.cpp
++++ b/src/core/overlay_d3d12.cpp
 @@ -118,6 +118,18 @@ struct Global {
  
      std::mutex mapMu;  // swap chain -> queue, from the creation hooks (AddRef'd queues)
