@@ -1,0 +1,67 @@
+# Plugin CI - step 1: the lifecycle FSM and its deterministic tests.
+# No game, no SDK, no GPU. Runs on every push that touches plugin/ so the
+# crash-critical rules (R1..R6, I1, I2) can never regress silently.
+name: plugin-ci
+
+on:
+  push:
+    paths:
+      - 'plugin/**'
+      - '.github/workflows/plugin-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fsm:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Configure
+        run: |
+          New-Item -ItemType Directory -Force -Path logs | Out-Null
+          cmake -S plugin -B build-plugin -DCMAKE_BUILD_TYPE=Release 2>&1 | Tee-Object logs/configure.log
+          if ($LASTEXITCODE) {
+            $tail = (Get-Content logs/configure.log -Tail 40 | Out-String)
+            Write-Host ("##[error]" + $tail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A'))
+            exit 1
+          }
+
+      - name: Build
+        run: |
+          cmake --build build-plugin --config Release 2>&1 | Tee-Object logs/build.log
+          if ($LASTEXITCODE) {
+            $tail = (Get-Content logs/build.log -Tail 40 | Out-String)
+            Write-Host ("##[error]" + $tail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A'))
+            exit 1
+          }
+
+      - name: Test (R1..R6, I1, I2)
+        run: |
+          ctest --test-dir build-plugin -C Release --output-on-failure 2>&1 | Tee-Object logs/test.log
+          if ($LASTEXITCODE) {
+            $tail = (Get-Content logs/test.log -Tail 40 | Out-String)
+            Write-Host ("##[error]" + $tail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A'))
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plugin-ci-${{ matrix.os }}
+          path: logs/
+          if-no-files-found: warn
