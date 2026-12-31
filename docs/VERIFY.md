@@ -245,15 +245,18 @@ ADR-0002 native-call ABI; exact source line numbers; baseline exe SHA256; 8 GB-c
   PROBE-PROTOCOL.md); repro matrix R0/R1/R2 captured under reports/repro-*.
 - Worktree changes committed on branch coop/m1-host-input.
 
-## M3-LIFECYCLE VERIFIED - 2026-12-31 (own plugin: spawn/remove/reunion all clean)
+## M3-LIFECYCLE VERIFIED - 2026-12-31 (own plugin: spawn/remove clean; reunion retest pending)
 - gta6_coop.asi sha256 C1A7C18CC3E135721F853D0EAFF71FDE4AC64C5F8D6217A4DFBDA71D5F716A30 (host D77353A1696B09574F27E55BE8382C7A6BEA79A355A5555CE7D20BC08B66C5F0, core 2CA2B33326795F7266D4F0DF539D3C00C977C483A1B3D1A6B95EB7ADAE3A4C2A unchanged).
 - reports/own-20261231-093600: EXIT 0 after 597 s; crashes.log gained NO new block
   (last crash 2026-12-30 14:24, pre-session). Three removal cycles, each confirmed
   in ~1 s: diag context=1 mission=1 owner=1 -> the core's removal script-context
   arms a tick under the owning instance, so DELETE_PED is accepted.
 - Trigger A (early spawn): fixed - monotonic stability clock; queued request auto-built.
-- Trigger B (P1 death/respawn): fixed - FSM SUSPEND->REUNITE->ACTIVE, no crash.
+- Trigger B (P1 death/respawn): FSM SUSPEND->REUNITE->ACTIVE verified in an earlier
+  build (12:36 session). NOT retested on the final build C1A7C18C (removal rework).
+  Status: retest pending - see M3 addendum after the reunion protocol runs.
 - Trigger C (clone removal): fixed - context+ownership gates (poll_removal parity);
   no force-delete burst, no ambient wander, confirmed removal indoors and outdoors.
+  Evidence session 09:36-09:45 covered spawn/remove only; reunion not exercised.
 - Perf: plugin tick mean ~10-18 us; overlay idle ~2 us. Logic ~60 Hz (wait 16).
 - Next: step 3 (menu + per-player independent input via the host bridge), step 4 (camera).
