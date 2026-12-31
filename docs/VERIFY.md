@@ -245,18 +245,23 @@ ADR-0002 native-call ABI; exact source line numbers; baseline exe SHA256; 8 GB-c
   PROBE-PROTOCOL.md); repro matrix R0/R1/R2 captured under reports/repro-*.
 - Worktree changes committed on branch coop/m1-host-input.
 
-## M3-LIFECYCLE VERIFIED - 2026-12-31 (own plugin: spawn/remove clean; reunion retest pending)
+## M3-LIFECYCLE VERIFIED - 2026-12-31 (own plugin: spawn/remove/reunion all clean)
 - gta6_coop.asi sha256 C1A7C18CC3E135721F853D0EAFF71FDE4AC64C5F8D6217A4DFBDA71D5F716A30 (host D77353A1696B09574F27E55BE8382C7A6BEA79A355A5555CE7D20BC08B66C5F0, core 2CA2B33326795F7266D4F0DF539D3C00C977C483A1B3D1A6B95EB7ADAE3A4C2A unchanged).
 - reports/own-20261231-093600: EXIT 0 after 597 s; crashes.log gained NO new block
   (last crash 2026-12-30 14:24, pre-session). Three removal cycles, each confirmed
   in ~1 s: diag context=1 mission=1 owner=1 -> the core's removal script-context
   arms a tick under the owning instance, so DELETE_PED is accepted.
 - Trigger A (early spawn): fixed - monotonic stability clock; queued request auto-built.
-- Trigger B (P1 death/respawn): FSM SUSPEND->REUNITE->ACTIVE verified in an earlier
-  build (12:36 session). NOT retested on the final build C1A7C18C (removal rework).
-  Status: retest pending - see M3 addendum after the reunion protocol runs.
+- Trigger B (P1 death/respawn): VERIFIED on the final build C1A7C18C.
+  reports/own-20261231-100133 (EXIT 0 after 452 s, no new crashes.log block):
+  two death->respawn cycles while P2 was far away, each completing
+  ACTIVE -> SUSPENDED (player died) -> REUNITING -> ACTIVE (reunited)
+  at 10:04:55-10:05:09 and 10:08:09-10:08:23; plus three manual Ctrl+9 reunites
+  (10:05:29, 10:08:35, 10:08:50) all logging "clones reunited at protagonist".
+  Removal afterwards still confirmed (diag context=1 mission=1 owner=1).
 - Trigger C (clone removal): fixed - context+ownership gates (poll_removal parity);
   no force-delete burst, no ambient wander, confirmed removal indoors and outdoors.
-  Evidence session 09:36-09:45 covered spawn/remove only; reunion not exercised.
+  Evidence sessions 09:36-09:45 (spawn/remove x3) and 10:01-10:09 (reunion x2 +
+  manual x3 + removal x2).
 - Perf: plugin tick mean ~10-18 us; overlay idle ~2 us. Logic ~60 Hz (wait 16).
 - Next: step 3 (menu + per-player independent input via the host bridge), step 4 (camera).
