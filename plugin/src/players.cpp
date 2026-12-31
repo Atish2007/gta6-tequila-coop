@@ -4,6 +4,7 @@
 
 #include <shvi/shvi.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -24,6 +25,11 @@ bool Dispatched() { return shvi::api() && shvi::api()->native_call_succeeded() !
 
 void Log(const char* m) {
     if (shvi::api() && shvi::api()->log) shvi::api()->log(m);
+}
+
+std::uint64_t NowMs() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
 Vec3 SpotNearPlayer(Ref player, int cloneIdx) {
@@ -66,6 +72,18 @@ struct GameWorld::Impl {
     std::unique_ptr<trainer::Trainer> inflight[3];
     Ref live[3] = {};
     int spawnIdx = -1;
+    struct Removal {
+        Ref actor{};
+        int attempts = 0;
+        int contextMisses = 0;
+        int ownerMisses = 0;
+        bool prepared = false;
+        bool claimed = false;
+        bool diagLogged = false;
+        std::uint64_t startMs = 0;
+        std::uint64_t nextAttemptMs = 0;
+    };
+    Removal removals[3];
     void ResetInflight(int i) { if (i >= 0 && i < 3) inflight[i].reset(); }
 };
 
@@ -157,13 +175,115 @@ bool GameWorld::ReuniteAll() {
 
 void GameWorld::RemoveSlot(int cloneIndex) {
     if (cloneIndex < 0 || cloneIndex > 2) return;
-    Ref copy = p_->live[cloneIndex];
-    if (!Valid(copy)) return;
-    if (shvi::native_exists("SET_ENTITY_AS_MISSION_ENTITY"))
-        A::SET_ENTITY_AS_MISSION_ENTITY(copy, true, false);
-    if (shvi::native_exists("DELETE_PED")) A::DELETE_PED(shvi_p2u(&copy));
+    const Ref actor = p_->live[cloneIndex];
     p_->live[cloneIndex] = Ref{};
-    Log("coop: clone removal requested");
+    if (!Valid(actor)) return;
+    // Streamed-out or already gone: nothing to delete, slot is simply freed.
+    if (shvi::native_exists("DOES_ENTITY_EXIST") && !A::DOES_ENTITY_EXIST(actor)) {
+        Log("coop: clone already gone; slot freed");
+        return;
+    }
+    Impl::Removal rr;
+    rr.actor = actor;
+    rr.startMs = NowMs();
+    p_->removals[cloneIndex] = rr;
+    Log("coop: clone removal queued");
+}
+
+// Hardened deletion, mirroring the prior art's poll_removal: direct delete first,
+// claim-as-mission only once on a retry, confirm via DOES_ENTITY_EXIST, bounded
+// attempts, and never touch the world while the FSM is suspended.
+void GameWorld::TickCleanup(bool allowMutate) {
+    if (!allowMutate) return;
+    const std::uint64_t now = NowMs();
+    for (int i = 0; i < 3; ++i) {
+        Impl::Removal& r = p_->removals[i];
+        if (!Valid(r.actor)) continue;
+        if (now < r.nextAttemptMs) continue;  // TIME-based spacing, never per-tick
+        const Ref actor = r.actor;
+        if (shvi::native_exists("DOES_ENTITY_EXIST")) {
+            const bool exists = A::DOES_ENTITY_EXIST(actor);
+            if (!Dispatched()) { r.nextAttemptMs = now + 250; continue; }
+            if (!exists) {
+                r.actor = Ref{};
+                Log("coop: clone removal confirmed");
+                continue;
+            }
+        }
+        if (now - r.startMs > 20000) {
+            Log("coop: clone still present after 20s; untracked (may linger as ambient)");
+            r.actor = Ref{};
+            continue;
+        }
+        // Context gate (prior art poll_removal): the clone was created by a game
+        // script instance; deleting it needs a tick under that instance. The core
+        // bridge arms those extra ticks. Proceed only once it reports armed.
+        const bool hasContext = shvi::native_exists("VI_COOP_REQUEST_PED_REMOVAL_CONTEXT");
+        if (hasContext) {
+            const std::int32_t armed =
+                shvi::invoke<std::int32_t>(shvi_engine_hash("VI_COOP_REQUEST_PED_REMOVAL_CONTEXT"));
+            if (!armed) {
+                ++r.contextMisses;
+                r.nextAttemptMs = now + 250;
+                if (r.contextMisses == 1) Log("coop: removal waiting for script context");
+                continue;
+            }
+        }
+        // Mission / ownership reads. A mission ped owned by ANOTHER script must
+        // never be mutated from here; wait until the owning context runs it.
+        int mission = -1, owner = -1;
+        if (shvi::native_exists("IS_ENTITY_A_MISSION_ENTITY")) {
+            mission = A::IS_ENTITY_A_MISSION_ENTITY(actor) ? 1 : 0;
+            if (!Dispatched()) { r.nextAttemptMs = now + 250; continue; }
+        }
+        if (shvi::native_exists("DOES_ENTITY_BELONG_TO_THIS_SCRIPT")) {
+            owner = A::DOES_ENTITY_BELONG_TO_THIS_SCRIPT(actor) ? 1 : 0;
+            if (!Dispatched()) { r.nextAttemptMs = now + 250; continue; }
+        }
+        if (!r.diagLogged) {
+            r.diagLogged = true;
+            char line[160];
+            std::snprintf(line, sizeof(line), "coop: removal diag context=%d mission=%d owner=%d",
+                          hasContext ? 1 : 0, mission, owner);
+            Log(line);
+        }
+        if (mission == 1 && owner != 1) {
+            ++r.ownerMisses;
+            r.nextAttemptMs = now + 250;
+            if (r.ownerMisses == 1) Log("coop: removal waiting for owning script (mission ped)");
+            continue;
+        }
+        ++r.attempts;
+        r.nextAttemptMs = now + (r.attempts == 1 ? 250u : r.attempts == 2 ? 500u : 1000u);
+        if (!r.prepared) {
+            if (shvi::native_exists("SET_PED_KEEP_TASK")) {
+                A::SET_PED_KEEP_TASK(actor, false);
+                if (!Dispatched()) continue;
+            }
+            if (shvi::native_exists("CLEAR_PED_TASKS")) {
+                A::CLEAR_PED_TASKS(actor, false, false);
+                if (!Dispatched()) continue;
+            }
+            if (shvi::native_exists("CLEAR_PED_SECONDARY_TASK")) {
+                A::CLEAR_PED_SECONDARY_TASK(actor);
+                if (!Dispatched()) continue;
+            }
+            r.prepared = true;
+        }
+        // Claim only a known non-mission, non-owned clone, once, after a direct
+        // attempt (prior art). Never transfer another script's mission entity.
+        if (r.attempts > 1 && !r.claimed && mission == 0 && owner == 0 &&
+            shvi::native_exists("SET_ENTITY_AS_MISSION_ENTITY")) {
+            r.claimed = true;
+            A::SET_ENTITY_AS_MISSION_ENTITY(actor, true, false);
+            if (!Dispatched()) continue;
+        }
+        if (shvi::native_exists("DELETE_PED")) {
+            Ref copy = actor;
+            A::DELETE_PED(shvi_p2u(&copy));
+            if (!Dispatched()) continue;
+        }
+    }
 }
 
 void GameWorld::CameraOn() { Log("coop: shared camera requested (step 4 wires the pose)"); }

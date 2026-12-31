@@ -81,6 +81,8 @@ void Fiber(void*) {
         s.inVehicle = inVeh;
         g_fsm->Tick(s);
         DrainIntents();
+        const coop::State st = g_fsm->state();
+        g_world->TickCleanup(st == coop::State::Active || st == coop::State::Idle);
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::steady_clock::now() - t0).count();
         accUs += us;
@@ -92,7 +94,10 @@ void Fiber(void*) {
             Sink(nullptr, line);
             accUs = 0.0; peakUs = 0.0;
         }
-        shvi::wait(0);
+        // The fiber scheduler can pass many times per rendered frame (wait(0)
+        // resumes on every pass). Sleep ~16 ms so logic runs at ~60 Hz and
+        // native pressure stays polite; all FSM rules are time-based.
+        shvi::wait(16);
     }
 }
 

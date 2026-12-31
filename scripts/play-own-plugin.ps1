@@ -48,7 +48,10 @@ Write-Host ("--- EXIT code={0} after {1:N1}s ---" -f $p.ExitCode, $sw.Elapsed.To
 
 $core = Join-Path $Shvi 'shvi.log'
 if (Test-Path $core) {
+    Copy-Item -LiteralPath $core -Destination (Join-Path $LogDir 'shvi.log') -Force
     Write-Host '--- our plugin lines ---'
-    Get-Content $core | Where-Object { $_ -match 'coop:|coop perf|fsm:' } | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
+    Get-Content $core | Where-Object { $_ -match 'coop:|coop perf|fsm:' } | Select-Object -Last 60 | ForEach-Object { Write-Host $_ }
 }
+$crash = Join-Path $Run 'data\7952987A\crashes.log'
+if (Test-Path $crash) { Copy-Item -LiteralPath $crash -Destination (Join-Path $LogDir 'crashes.log') -Force }
 Write-Host "LOG FOLDER: $LogDir"

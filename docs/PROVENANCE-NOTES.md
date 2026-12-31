@@ -20,3 +20,33 @@
 - Our plugin (GPL-3.0): FSM + GameWorld via SDK trainer sample. x64 toolchain self-imported and verified.
 - gta6_coop.asi sha256: CF4F21C2E83D1587DB94EEC4A1292C01B95D22890B7AD8AFC292867788055262
 - story_probe.asi disabled so only our plugin runs.
+
+## gta6_coop.asi step 2 (20261230-132318)
+- Our plugin (GPL-3.0): FSM + GameWorld via SDK trainer sample. x64 toolchain self-imported and verified.
+- gta6_coop.asi sha256: 57D73D5D57407D711A38EE7A374EFB926D69CAC258B6014BCB022DEF5AB54150
+- story_probe.asi disabled so only our plugin runs.
+
+## gta6_coop.asi step 2 (20261230-141932)
+- Our plugin (GPL-3.0): FSM + GameWorld via SDK trainer sample. x64 toolchain self-imported and verified.
+- gta6_coop.asi sha256: 1813E7394851E34E178757D5DBE59EB7E5B2B8D8942A3859F42A8BFE65962365
+- story_probe.asi disabled so only our plugin runs.
+
+## gta6_coop.asi step 2 (20261230-144125)
+- Our plugin (GPL-3.0): FSM + GameWorld via SDK trainer sample. x64 toolchain self-imported and verified.
+- gta6_coop.asi sha256: 87AB208B0E1F019000688E0F15C920BBABD3343D8EEE222B950D97C81585F938
+- story_probe.asi disabled so only our plugin runs.
+
+## gta6_coop.asi step 2 (20261231-074805)
+- Our plugin (GPL-3.0): FSM + GameWorld via SDK trainer sample. x64 toolchain self-imported and verified.
+- gta6_coop.asi sha256: 0E0AA9620A2E83F3CD82132595DE7E94747D6F4310F5E932CB757B20565C5B66
+- story_probe.asi disabled so only our plugin runs.
+
+## gta6_coop.asi step 2 (20261231-083028)
+- Our plugin (GPL-3.0): FSM + GameWorld via SDK trainer sample. x64 toolchain self-imported and verified.
+- gta6_coop.asi sha256: 9ABF0407199381326D244EBE42D43205FCA116D158F25110F624DB866BCFF487
+- story_probe.asi disabled so only our plugin runs.
+
+## gta6_coop.asi step 2 (20261231-092753)
+- Our plugin (GPL-3.0): FSM + GameWorld via SDK trainer sample. x64 toolchain self-imported and verified.
+- gta6_coop.asi sha256: C1A7C18CC3E135721F853D0EAFF71FDE4AC64C5F8D6217A4DFBDA71D5F716A30
+- story_probe.asi disabled so only our plugin runs.

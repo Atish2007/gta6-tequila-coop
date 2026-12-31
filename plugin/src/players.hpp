@@ -29,6 +29,10 @@ public:
                     bool& dead, bool& faded);
     int liveClones() const;
 
+    // Deferred, confirmed clone deletion. allowMutate=false pauses all world
+    // writes (used while the FSM is SUSPENDED across a transition).
+    void TickCleanup(bool allowMutate);
+
 private:
     struct Impl;
     Impl* p_;

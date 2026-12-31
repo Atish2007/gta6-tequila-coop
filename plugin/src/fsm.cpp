@@ -210,6 +210,12 @@ void Fsm::Tick(const WorldSnapshot& s) {
         case State::Boot:
         case State::WaitWorldStable: {
             if (!s.readyGateOpen || !s.gameplayVisible) {
+                // A brief fade or a closed gate must NOT restart the stability
+                // clock: the game fades in/out during normal play (interiors,
+                // missions, camera cuts). Only the FIRST visible frame starts the
+                // clock; from then it runs monotonically. Resetting on every fade
+                // starved early spawn requests (they never reached 60 s).
+                if (state_ == State::WaitWorldStable) break;
                 ResetStability();
                 Enter(State::Boot, "world not ready");
                 break;

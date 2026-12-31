@@ -108,18 +108,20 @@ void TestStabilityNeedsTimeAndActions() {
 }
 
 void TestVisibilityLossResetsStability() {
-    std::printf("R1 visibility loss resets\n");
+    std::printf("R1 brief fade keeps stability clock\n");
     Harness h;
-    h.Step();
-    h.s.x += 25.0f; h.Step();
-    h.s.x += 25.0f; h.Step();
+    h.Step();                              // enter WAIT_WORLD_STABLE
+    h.s.x += 25.0f; h.Step();              // action 1
+    h.s.x += 25.0f; h.Step();              // action 2
     while (h.s.nowMs < 50000) h.Step();
-    h.s.gameplayVisible = false; h.Step();
-    CHECK(h.fsm.state() == State::Boot);
-    CHECK(h.fsm.actionsDone() == 0);
-    h.s.gameplayVisible = true; h.Step();
+    const auto before = h.fsm.stableCountdownMs();
+    h.s.gameplayVisible = false; h.Step();  // a brief fade must NOT reset the clock
     CHECK(h.fsm.state() == State::WaitWorldStable);
-    CHECK(h.fsm.stableCountdownMs() == h.cfg.stableVisibleMs);
+    CHECK(h.fsm.actionsDone() == 2);
+    h.s.gameplayVisible = true; h.Step();
+    CHECK(h.fsm.stableCountdownMs() <= before);   // clock kept running through the fade
+    while (h.s.nowMs < 62000) h.Step();
+    CHECK(h.fsm.state() == State::Idle);          // reached stable despite the fade
 }
 
 void TestVehicleAndDrivingCountAsActions() {
