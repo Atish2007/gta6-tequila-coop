@@ -276,12 +276,3 @@ ADR-0002 native-call ABI; exact source line numbers; baseline exe SHA256; 8 GB-c
   re-issue on failure, reach 4.5+pace*3, 250 ms sprint keep-alive. Verified: flips + long sprint, no stall.
 - Known limits: real device NAMES need host page v2; only 2 of 3 physical pads reach the host (mask=3).
 
-## STEP3C VERIFIED - 2027-01-01 (device menu + gait lockstep + sprint-stall fix)
-- gta6_coop.asi sha256 837DDE9CAFEE95E560E1CDAD798FCEC823FB2C4F96F034B7B06F9AAB6912E158 (host/core unchanged).
-- Device menu: P1 list from the live connected mask; per-clone device rows (Auto / Controller 1..4);
-  manual override wins while its pad is connected+free; [active] probe identifies each physical pad.
-- Gait lockstep: removed the second smoothing layer; blend == task pace.
-- Sprint stall root cause: a movement task not accepted by the engine (dispatched != accepted)
-  left the ped braking into its OLD goal ~1.8 s later. Fix: accept-check after issuing, immediate
-  re-issue on failure, reach 4.5+pace*3, 250 ms sprint keep-alive. Verified: flips + long sprint, no stall.
-- Known limits: real device NAMES need host page v2; only 2 of 3 physical pads reach the host (mask=3).
