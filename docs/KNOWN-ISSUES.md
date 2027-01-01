@@ -152,3 +152,10 @@ Render() rebuilds shvi::ui::Menu each frame for live labels; the constructor sta
 CLOSED, so the F8 frame drew nothing and the next tick saw IsOpen()==false. Fix:
 SetOpen(true) after every rebuild. F8 is debounced 250 ms (key repeat = extra downs).
 Evidence logs added: "coop menu: F8 received", "open"/"closed", draw-native binding.
+
+## Trigger D - sprint crash, read 0xFFFFFFFFFFFFFFFF on the game task thread
+New signature at larp-image+0x1391a83 (read -1), stack base +0x2215eca (task thread),
+during frantic sprint + sharp turns + rapid L3. Strongest match: the straight-walk
+task's timeBeforeTeleport=-1. Removed TASK_GO_STRAIGHT_TO_COORD entirely (always the
+navmesh task) and added a 110 ms hard floor on movement-task re-issue. Steering stays
+with SET_PED_DESIRED_HEADING. Needs a sprint stress re-test to confirm.

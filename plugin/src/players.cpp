@@ -111,6 +111,9 @@ struct GameWorld::Impl {
         std::uint64_t lastTaskLogMs = 0;
         std::uint64_t lastMoveLogMs = 0;
         float diagX = 0.0f, diagY = 0.0f;
+        float holdLx = 0.0f, holdLy = 0.0f;
+        std::uint64_t lastGoodStickMs = 0;
+        std::uint64_t lastHoldLogMs = 0;
         float lastHdg = -10.0f;
         float lastPace = 0.0f;
         float smoothedPace = 0.0f;
@@ -483,13 +486,29 @@ void GameWorld::TickControl(bool allowMutate, double dt) {
             Log(b);
         }
 
-        const float mag = std::hypot(pad.lx, pad.ly);
+        // Stick hold: a single dropped HID report (seen on the PS4/DualShock path,
+        // not on XInput) reads as a zero stick and would stop the ped + reset the
+        // gait, producing the walk/stop/run stutter on P3. Reuse the last good
+        // stick for a short window so one missed sample cannot interrupt motion.
+        float elx = pad.lx, ely = pad.ly;
+        float mag = std::hypot(elx, ely);
+        if (mag > 0.05f) {
+            c.holdLx = elx; c.holdLy = ely; c.lastGoodStickMs = now;
+        } else if (c.wasMoving && c.lastGoodStickMs != 0 && now - c.lastGoodStickMs < 150) {
+            elx = c.holdLx; ely = c.holdLy; mag = std::hypot(elx, ely);
+            if (now - c.lastHoldLogMs >= 1000) {
+                c.lastHoldLogMs = now;
+                char hl[96];
+                std::snprintf(hl, sizeof(hl), "coop: P%d stick hold (dropped pad sample bridged)", i + 2);
+                Log(hl);
+            }
+        }
         if (mag > 0.05f) {
             c.stopSinceMs = 0;
             const Vec3 cpos = A::GET_ENTITY_COORDS(actor, true);
             if (!Dispatched() || !Finite(cpos)) continue;
-            float dx = fx * pad.ly + rx * pad.lx;
-            float dy = fy * pad.ly + ry * pad.lx;
+            float dx = fx * ely + rx * elx;
+            float dy = fy * ely + ry * elx;
             const float len = std::hypot(dx, dy);
             if (len < 0.001f) continue;
             dx /= len;
@@ -538,17 +557,24 @@ void GameWorld::TickControl(bool allowMutate, double dt) {
             //         ANALOG. With the discrete gait the pace is constant, so the
             //         original thresholds are safe again and arrival never happens.
             const bool gaitChanged = gait != c.taskGait;
-            const bool refresh = !c.wasMoving || c.lastHdg < 0.0f || turn > 0.22f || gaitChanged ||
-                                 (elapsed >= 35 && (turn > 0.10f || std::fabs(target - c.lastPace) > 0.25f)) ||
+            // Hard floor: never re-issue a movement task faster than ~9 Hz. Start is
+            // immediate; turns/gait/pace changes wait for the floor; a 340 ms keep-alive
+            // refreshes a long goal. This caps task allocations on the game's task thread
+            // during frantic sprint + sharp turns (the crash conditions).
+            const bool startNow = !c.wasMoving || c.lastHdg < 0.0f;
+            const bool refresh = startNow ||
+                                 (elapsed >= 110 && (turn > 0.22f || gaitChanged || std::fabs(target - c.lastPace) > 0.25f)) ||
                                  elapsed >= 340;
-            if (refresh) {
-                const Vec3 dest{cpos.x + dx * 4.5f, cpos.y + dy * 4.5f, cpos.z, 0.0f};
-                const bool reverse = c.wasMoving && c.lastHdg >= 0.0f && turn > 1.2f;
-                if (reverse && shvi::native_exists("TASK_GO_STRAIGHT_TO_COORD")) {
-                    A::TASK_GO_STRAIGHT_TO_COORD(actor, dest.x, dest.y, dest.z, target, 0, -1, 0, heading, 0.5f, 0);
-                } else if (shvi::native_exists("TASK_GO_TO_COORD_ANY_MEANS")) {
-                    A::TASK_GO_TO_COORD_ANY_MEANS(actor, dest, target, Ref{}, false, 0, 0.0f);
-                }
+            if (refresh && shvi::native_exists("TASK_GO_TO_COORD_ANY_MEANS")) {
+                // Reach scales with pace so a sprinter never catches its own goal
+                // between refreshes (the arrive/brake stutter).
+                const float reach = 4.5f + target * 2.0f;  // 6.5 / 8.5 / 10.5 m
+                const Vec3 dest{cpos.x + dx * reach, cpos.y + dy * reach, cpos.z, 0.0f};
+                // Always the navmesh task. The straight-walk task took a teleport-time
+                // of -1; the crash read address 0xFFFFFFFFFFFFFFFF (== -1) on the game
+                // task thread, so that path is removed. Continuous steering is handled
+                // by SET_PED_DESIRED_HEADING below, which does not re-issue a task.
+                A::TASK_GO_TO_COORD_ANY_MEANS(actor, dest, target, Ref{}, false, 0, 0.0f);
                 c.lastTaskMs = now;
                 c.lastHdg = heading;
                 c.lastPace = target;
@@ -589,6 +615,7 @@ void GameWorld::TickControl(bool allowMutate, double dt) {
             c.taskGait = 0;
             c.stopSinceMs = 0;
             c.lastMoveLogMs = 0;
+            c.lastGoodStickMs = 0;
             c.gaitMode = 1;  // standing still returns to walk, like the game
             if (shvi::native_exists("SET_PED_DESIRED_MOVE_BLEND_RATIO")) A::SET_PED_DESIRED_MOVE_BLEND_RATIO(actor, 0.0f);
             if (shvi::native_exists("TASK_STAND_STILL")) A::TASK_STAND_STILL(actor, -1);
