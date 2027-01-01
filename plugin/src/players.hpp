@@ -39,6 +39,10 @@ public:
     void SetP1Route(int code);            // 0 legacy, 1 keyboard, 3..6 controller 1..4
     int P1Route() const;
     int ClonePad(int cloneIndex) const;   // -1 = no device assigned
+    bool CloneAlive(int cloneIndex) const;
+    // Manual device override from the menu: pad 0..3, or -1 = automatic.
+    void SetClonePad(int cloneIndex, int pad);
+    int ClonePadOverride(int cloneIndex) const;
 
 private:
     struct Impl;

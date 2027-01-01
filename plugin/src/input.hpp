@@ -42,6 +42,8 @@ struct Snapshot {
 
 // True once the host page is mapped (host must run with TEQUILA_COOP=1).
 bool Available();
+// Bitmask of live pads (bit k = Controller k+1). 0 when the page is absent.
+std::uint32_t ConnectedMask();
 // Reads a coherent snapshot; false when the page is absent or never settled.
 bool Read(Snapshot& out);
 // Route codes: 0 legacy, 1 keyboard, 2 muted, 3..6 = controller 1..4.

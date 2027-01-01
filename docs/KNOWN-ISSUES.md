@@ -159,3 +159,13 @@ during frantic sprint + sharp turns + rapid L3. Strongest match: the straight-wa
 task's timeBeforeTeleport=-1. Removed TASK_GO_STRAIGHT_TO_COORD entirely (always the
 navmesh task) and added a 110 ms hard floor on movement-task re-issue. Steering stays
 with SET_PED_DESIRED_HEADING. Needs a sprint stress re-test to confirm.
+
+## STEP 3c - device management in the menu
+P1 device list is built from the live connected mask (no phantom options). Each
+live clone registers a menu row with Auto/fixed pad choice; the override wins while
+its pad is connected and free. Identification: wiggling a stick marks its row
+[active] for 1.5 s. Real device NAMES are deferred: the host assigns bridge slots
+dynamically (verified in patches/tequila-0.8.2-coop.patch, CoopSlots::sample), so a
+plugin-side name table would be a guess; names arrive with a host page v2 carrying
+per-slot identity. Known: only 2 of 3 physical pads reach the host (mask 3) - a
+host/enumeration issue to chase separately.

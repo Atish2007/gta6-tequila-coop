@@ -101,6 +101,7 @@ struct GameWorld::Impl {
     Removal removals[3];
     struct Control {
         int pad = -1;
+        int padOverride = -1;  // menu override: -1 auto, 0..3 fixed pad
         bool wasMoving = false;
         bool prevL3 = false;   // L3 rising edge advances the gait
         bool gaitPending = false;  // latched so a press while standing is not lost
@@ -346,6 +347,27 @@ int GameWorld::ClonePad(int cloneIndex) const {
     return p_->ctrl[cloneIndex].pad;
 }
 
+bool GameWorld::CloneAlive(int cloneIndex) const {
+    if (cloneIndex < 0 || cloneIndex > 2) return false;
+    return Valid(p_->live[cloneIndex]);
+}
+
+void GameWorld::SetClonePad(int cloneIndex, int pad) {
+    if (cloneIndex < 0 || cloneIndex > 2) return;
+    if (pad < -1 || pad > 3) return;
+    p_->ctrl[cloneIndex].padOverride = pad;
+    p_->loggedPads[cloneIndex] = -2;  // force one device log line on the next tick
+    char line[112];
+    if (pad < 0) std::snprintf(line, sizeof(line), "coop: P%d device override = auto", cloneIndex + 2);
+    else std::snprintf(line, sizeof(line), "coop: P%d device override = controller %d", cloneIndex + 2, pad + 1);
+    Log(line);
+}
+
+int GameWorld::ClonePadOverride(int cloneIndex) const {
+    if (cloneIndex < 0 || cloneIndex > 2) return -1;
+    return p_->ctrl[cloneIndex].padOverride;
+}
+
 // Per-player control. Reads the host's raw pads and drives each live clone with
 // its own device; the HOST keeps player 1 isolated to the route we selected.
 // Movement mirrors the prior art's proven on-foot path: a short navmesh target
@@ -362,8 +384,7 @@ void GameWorld::TickControl(bool allowMutate, double dt) {
         }
         return;
     }
-    if (dt <= 0.0) dt = 0.016;
-    if (dt > 0.1) dt = 0.1;
+    (void)dt;  // discrete gait: the engine blends speed; no per-tick smoothing here
     const std::uint64_t now = NowMs();
 
     // Reserve P1's device, then give every clone the lowest free connected pad.
@@ -373,7 +394,13 @@ void GameWorld::TickControl(bool allowMutate, double dt) {
     for (int i = 0; i < 3; ++i) {
         Impl::Control& c = p_->ctrl[i];
         if (!Valid(p_->live[i])) { c.pad = -1; c.wasMoving = false; continue; }
-        if (c.pad >= 0 && c.pad < 4 && snap.pads[c.pad].connected && !used[c.pad]) {
+        // A menu override wins when its pad is connected and free; otherwise we
+        // fall back to the lowest free pad (and say so in the device log).
+        const int want = c.padOverride;
+        if (want >= 0 && want < 4 && snap.pads[want].connected && !used[want]) {
+            if (c.pad != want) { c.pad = want; c.wasMoving = false; }
+            used[want] = true;
+        } else if (c.pad >= 0 && c.pad < 4 && snap.pads[c.pad].connected && !used[c.pad]) {
             used[c.pad] = true;
         } else {
             c.pad = -1;
@@ -534,8 +561,10 @@ void GameWorld::TickControl(bool allowMutate, double dt) {
                     shvi::invoke<void>(shvi_engine_hash("SET_PED_MAX_MOVE_BLEND_RATIO"), actor.lo, actor.hi,
                                        static_cast<float>(gait));
             }
-            const float alpha = 1.0f - std::exp(-(target > c.smoothedPace ? 12.0f : 16.0f) * static_cast<float>(dt));
-            c.smoothedPace = c.wasMoving ? c.smoothedPace + (target - c.smoothedPace) * alpha : target;
+            // Discrete gait: the ENGINE blends speed toward the move-blend target.
+            // A second smoothing layer on top made blend and task speed disagree
+            // during run<->sprint flips (the brief stop on the second sprint).
+            c.smoothedPace = target;
             const float turn = c.lastHdg >= 0.0f ? AngleDiff(heading, c.lastHdg) : 3.2f;
             const std::uint64_t elapsed = now - c.lastTaskMs;
             // The task is a long "keep going that way" order, NOT a 4.5 m hop.
@@ -562,23 +591,32 @@ void GameWorld::TickControl(bool allowMutate, double dt) {
             // refreshes a long goal. This caps task allocations on the game's task thread
             // during frantic sprint + sharp turns (the crash conditions).
             const bool startNow = !c.wasMoving || c.lastHdg < 0.0f;
+            const std::uint64_t keepAlive = (gait >= 3) ? 250 : 340;
             const bool refresh = startNow ||
                                  (elapsed >= 110 && (turn > 0.22f || gaitChanged || std::fabs(target - c.lastPace) > 0.25f)) ||
-                                 elapsed >= 340;
+                                 elapsed >= keepAlive;
             if (refresh && shvi::native_exists("TASK_GO_TO_COORD_ANY_MEANS")) {
                 // Reach scales with pace so a sprinter never catches its own goal
                 // between refreshes (the arrive/brake stutter).
-                const float reach = 4.5f + target * 2.0f;  // 6.5 / 8.5 / 10.5 m
+                const float reach = 4.5f + target * 3.0f;  // 7.5 / 10.5 / 13.5 m
                 const Vec3 dest{cpos.x + dx * reach, cpos.y + dy * reach, cpos.z, 0.0f};
-                // Always the navmesh task. The straight-walk task took a teleport-time
-                // of -1; the crash read address 0xFFFFFFFFFFFFFFFF (== -1) on the game
-                // task thread, so that path is removed. Continuous steering is handled
-                // by SET_PED_DESIRED_HEADING below, which does not re-issue a task.
                 A::TASK_GO_TO_COORD_ANY_MEANS(actor, dest, target, Ref{}, false, 0, 0.0f);
-                c.lastTaskMs = now;
-                c.lastHdg = heading;
-                c.lastPace = target;
-                c.taskGait = gait;
+                if (Dispatched()) {
+                    c.lastTaskMs = now;
+                    c.lastHdg = heading;
+                    c.lastPace = target;
+                    c.taskGait = gait;
+                } else {
+                    // Dispatched != accepted. If the engine did not take the task the
+                    // ped keeps its OLD goal and brakes into it ~1.6 s later (the
+                    // periodic sprint stall). Force an immediate re-issue next tick.
+                    c.lastTaskMs = 0;
+                    c.lastHdg = -10.0f;
+                    if (now - c.lastTaskLogMs >= 1000) {
+                        c.lastTaskLogMs = now;
+                        Log("coop: walk task not accepted; retrying");
+                    }
+                }
             }
             // Evidence line: what we asked for vs what the ped actually did over the
             // last second. want ~= did means the task is followed; did ~= 0 means the
@@ -588,12 +626,14 @@ void GameWorld::TickControl(bool allowMutate, double dt) {
                 c.diagX = cpos.x;
                 c.diagY = cpos.y;
             } else if (now - c.lastMoveLogMs >= 1000) {
-                char mv[176];
+                const float spd = shvi::native_exists("GET_ENTITY_SPEED") ? A::GET_ENTITY_SPEED(actor) : -1.0f;
+                char mv[192];
                 std::snprintf(mv, sizeof(mv),
-                              "coop: P%d move want=(%.2f,%.2f) did=(%.2f,%.2f) hdg=%.2f pace=%.2f", i + 2,
+                              "coop: P%d move want=(%.2f,%.2f) did=(%.2f,%.2f) hdg=%.2f pace=%.2f spd=%.2f", i + 2,
                               static_cast<double>(dx), static_cast<double>(dy),
                               static_cast<double>(cpos.x - c.diagX), static_cast<double>(cpos.y - c.diagY),
-                              static_cast<double>(heading), static_cast<double>(target));
+                              static_cast<double>(heading), static_cast<double>(target),
+                              static_cast<double>(spd));
                 Log(mv);
                 c.lastMoveLogMs = now;
                 c.diagX = cpos.x;
@@ -633,6 +673,7 @@ void GameWorld::InputLegacy() {
     coop::input::SetPassengerCombat(false);
     for (int i = 0; i < 3; ++i) {
         p_->ctrl[i].pad = -1;
+        p_->ctrl[i].padOverride = -1;
         p_->ctrl[i].wasMoving = false;
         p_->loggedPads[i] = -2;
     }

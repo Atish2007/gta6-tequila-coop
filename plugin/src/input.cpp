@@ -70,6 +70,11 @@ void Deadzone(float& x, float& y) {
 
 bool Available() { return Cached() != nullptr; }
 
+std::uint32_t ConnectedMask() {
+    Page* page = Cached();
+    return page ? page->connected.load(std::memory_order_relaxed) : 0u;
+}
+
 bool Read(Snapshot& out) {
     out = Snapshot{};
     Page* page = Cached();
