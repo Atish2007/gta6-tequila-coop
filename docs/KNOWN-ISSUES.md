@@ -174,3 +174,20 @@ Earlier notes claimed only 2 of 3 physical pads reached the host. WRONG: the thi
 pad was simply not plugged in during those tests. Verified: XInput, Windows PnP and
 the plugin mask all agreed. No host/enumeration defect exists. Lesson: rule out the
 simplest explanation (ask the operator) before diagnosing a stack.
+
+## STEP 3d - per-player cards (menu architecture)
+Each live clone owns a submenu page (Health / Using / Bring to me / Remove THIS
+player / Device). Removing one specific player while the others stay is now
+possible; the engine layer was already per-index. Future per-player features
+(inventory, outfit, character swap incl. story characters AND ambient NPCs) are
+rows inside the same card, so the menu shape does not change again.
+Still missing for full independence: per-clone lifecycle substate (a clone that
+dies is untracked by the global REUNITING path) - planned as step 3e.
+
+## STEP 3e - always-present player cards + per-slot create
+Four player rows (P1..P4) exist permanently; each opens its own card with device
+choice and actions. Create is per-slot via Fsm::RequestPlayer(int) (wantSlot_ hint,
+StartSpawn prefers it), so P3 can be created while P2 is absent. Fsm::slotState(i)
+exposes empty/creating/live for the card. Queued targeted requests are never lost:
+the last hint spawns first, the rest fall back to the lowest free slot.
+FSM tests: 170 checks (added targeted-slot create).

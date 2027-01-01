@@ -166,8 +166,12 @@ void Fsm::FinishSpawn(bool ok) {
 
 void Fsm::StartSpawn() {
     int idx = -1;
-    for (int i = 0; i < 3; ++i)
-        if (slots_[i] == Slot::Empty) { idx = i; break; }
+    if (wantSlot_ >= 0 && wantSlot_ <= 2 && slots_[wantSlot_] == Slot::Empty) idx = wantSlot_;
+    wantSlot_ = -1;
+    if (idx < 0) {
+        for (int i = 0; i < 3; ++i)
+            if (slots_[i] == Slot::Empty) { idx = i; break; }
+    }
     if (idx < 0) { pending_ = 0; return; }
     --pending_;
     spawnSlot_ = idx;
@@ -302,11 +306,21 @@ void Fsm::Tick(const WorldSnapshot& s) {
     prevInVehicle_ = s.inVehicle; haveVehicle_ = true;
 }
 
-bool Fsm::RequestPlayer() {
+bool Fsm::RequestPlayer() { return RequestPlayer(-1); }
+
+bool Fsm::RequestPlayer(int cloneIndex) {
     if (state_ == State::Shutdown || state_ == State::Suspended || state_ == State::Reuniting) return false;
+    if (cloneIndex >= 0) {
+        if (cloneIndex > 2) return false;
+        if (slots_[cloneIndex] != Slot::Empty) return false;  // already live/creating
+    }
     const int inFlight = (spawnSlot_ >= 0) ? 1 : 0;
     if (players() + inFlight + pending_ >= cfg_.maxPlayers - 1) return false;
     ++pending_;
+    // A targeted request wins for the NEXT spawn; if several are queued the last
+    // hint is used first and the rest fall back to the lowest free slot, so every
+    // queued request still gets created (order may differ, none is lost).
+    if (cloneIndex >= 0) wantSlot_ = cloneIndex;
     if (sink_) {
         char line[96];
         std::snprintf(line, sizeof(line), "fsm: spawn queued (pending=%d, countdown=%llums)", pending_,
@@ -314,6 +328,15 @@ bool Fsm::RequestPlayer() {
         sink_(sinkUser_, line);
     }
     return true;
+}
+
+int Fsm::slotState(int cloneIndex) const {
+    if (cloneIndex < 0 || cloneIndex > 2) return 0;
+    switch (slots_[cloneIndex]) {
+        case Slot::Spawning: return 1;
+        case Slot::Live: return 2;
+        default: return 0;
+    }
 }
 
 bool Fsm::RemovePlayer(int cloneIndex) {

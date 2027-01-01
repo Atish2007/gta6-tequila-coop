@@ -209,11 +209,65 @@ bool GameWorld::ReuniteAll() {
         }
         const Vec3 spot = SpotNearPlayer(player, i);
         if (!Finite(spot)) { all = false; continue; }
+        // Cancel the clone's movement task BEFORE teleporting. Teleporting a ped
+        // that is mid walk-task corrupts the game's task thread (null write at
+        // +0x2215c35) - the crash when "Reunite all" is pressed while clones walk.
+        if (shvi::native_exists("SET_PED_KEEP_TASK")) A::SET_PED_KEEP_TASK(p_->live[i], false);
+        if (shvi::native_exists("CLEAR_PED_TASKS")) A::CLEAR_PED_TASKS(p_->live[i], false, false);
+        p_->ctrl[i].wasMoving = false;
+        p_->ctrl[i].lastHdg = -10.0f;
+        p_->ctrl[i].taskGait = 0;
+        p_->ctrl[i].lastTaskMs = 0;
         A::SET_ENTITY_COORDS(p_->live[i], spot, false, false, false, false, 0.0f);
         if (!Dispatched()) all = false;
     }
     if (all) Log("coop: clones reunited at protagonist");
     return all;
+}
+
+bool GameWorld::ReuniteOne(int cloneIndex) {
+    if (cloneIndex < 0 || cloneIndex > 2) return false;
+    const Ref actor = p_->live[cloneIndex];
+    if (!Valid(actor)) return false;
+    const Ref player = A::PLAYER_PED_ID();
+    if (!Dispatched() || !Valid(player)) return false;
+    if (shvi::native_exists("DOES_ENTITY_EXIST") && !A::DOES_ENTITY_EXIST(actor)) {
+        p_->live[cloneIndex] = Ref{};
+        return false;
+    }
+    const Vec3 spot = SpotNearPlayer(player, cloneIndex);
+    if (!Finite(spot)) return false;
+    // Cancel the movement task before teleporting (same task-thread crash guard).
+    if (shvi::native_exists("SET_PED_KEEP_TASK")) A::SET_PED_KEEP_TASK(actor, false);
+    if (shvi::native_exists("CLEAR_PED_TASKS")) A::CLEAR_PED_TASKS(actor, false, false);
+    p_->ctrl[cloneIndex].wasMoving = false;
+    p_->ctrl[cloneIndex].lastHdg = -10.0f;
+    p_->ctrl[cloneIndex].taskGait = 0;
+    p_->ctrl[cloneIndex].lastTaskMs = 0;
+    A::SET_ENTITY_COORDS(actor, spot, false, false, false, false, 0.0f);
+    if (!Dispatched()) return false;
+    char line[96];
+    std::snprintf(line, sizeof(line), "coop: P%d brought to protagonist", cloneIndex + 2);
+    Log(line);
+    return true;
+}
+
+int GameWorld::CloneHealthPercent(int cloneIndex) const {
+    if (cloneIndex < 0 || cloneIndex > 2) return -1;
+    const Ref actor = p_->live[cloneIndex];
+    if (!Valid(actor)) return -1;
+    if (!shvi::native_exists("GET_ENTITY_HEALTH")) return -1;
+    const int cur = A::GET_ENTITY_HEALTH(actor);
+    if (!Dispatched()) return -1;
+    int maxv = 0;
+    if (shvi::native_exists("GET_ENTITY_MAX_HEALTH")) {
+        maxv = A::GET_ENTITY_MAX_HEALTH(actor, false);
+        if (!Dispatched()) maxv = 0;
+    }
+    if (maxv <= 0) maxv = 100;  // engine default when the max is not exposed
+    if (cur < 0) return 0;
+    const int pct = static_cast<int>((static_cast<long long>(cur) * 100) / maxv);
+    return pct > 100 ? 100 : pct;
 }
 
 void GameWorld::RemoveSlot(int cloneIndex) {

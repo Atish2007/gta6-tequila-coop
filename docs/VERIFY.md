@@ -283,3 +283,9 @@ ADR-0002 native-call ABI; exact source line numbers; baseline exe SHA256; 8 GB-c
 - P1 death/respawn: SUSPENDED -> REUNITING -> ACTIVE with players=3, all clones reunited.
 - Three removals, each context=1 mission=1 owner=1 -> confirmed. EXIT 0 after 474 s.
 - Menu: per-clone device rows + [active] probe usable with three clones.
+
+## REUNITE-CRASH FIXED + STEP3D/3E VERIFIED - 2027-01-01
+- gta6_coop.asi sha256 43DC2627089340021EB51AF50E67C46C95098A375AFC34C101FEC5789A7663CA (host/core unchanged).
+- Per-player cards (P1..P4 always present); per-slot Create (P3 while P2 absent) verified.
+- Reunite crash fixed: ReuniteAll/ReuniteOne clear the walk task before teleporting;
+  "Reunite all" while clones walk no longer crashes (was null-write on the task thread).

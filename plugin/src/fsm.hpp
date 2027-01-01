@@ -92,8 +92,13 @@ public:
 
     // Menu intents. RequestPlayer queues (never silently dropped) while the
     // world is not yet stable; it is refused while suspended/shutdown.
-    bool RequestPlayer();
+    bool RequestPlayer();                 // next free slot
+    // Targeted create: the menu's per-player card asks for ITS OWN slot, so P3
+    // can be created while P2 is absent. -1 means "next free" (same as above).
+    bool RequestPlayer(int cloneIndex);
     bool RemovePlayer(int cloneIndex);
+    // Per-slot view for the menu: 0 empty, 1 spawning, 2 live.
+    int slotState(int cloneIndex) const;
     bool ToggleCamera();
     bool RequestReunite();          // manual retry after an exhausted reunion
     void Shutdown(const char* reason);
@@ -129,6 +134,7 @@ private:
     std::uint64_t tick_ = 0;
     Slot slots_[3] = {Slot::Empty, Slot::Empty, Slot::Empty};
     int pending_ = 0;
+    int wantSlot_ = -1;   // hint: which slot the next spawn should use
     int spawnSlot_ = -1;
     int spawnTries_ = 0;
     std::uint64_t spawnStartMs_ = 0;

@@ -347,6 +347,24 @@ void TestRemoveLastCloneReleasesCamera() {
     CHECK(h.fsm.state() == State::Idle);
 }
 
+void TestTargetedSlotCreate() {
+    std::printf("targeted slot create (P3 while P2 empty)\n");
+    Harness h;
+    h.StableWithOneClone();
+    CHECK(h.fsm.RemovePlayer(0));            // back to Idle, all slots empty
+    CHECK(h.fsm.slotState(0) == 0);
+    CHECK(h.fsm.RequestPlayer(2));           // ask for P4's clone slot (index 2)
+    h.Step();                               // the queued request starts on a tick
+    CHECK(h.fsm.slotState(2) == 2);          // created in the REQUESTED slot
+    CHECK(h.fsm.slotState(0) == 0);          // P2 still absent
+    CHECK(h.fsm.players() == 1);
+    CHECK(!h.fsm.RequestPlayer(2));          // refuses a slot that already exists
+    CHECK(h.fsm.RequestPlayer(0));           // and P2 can be added afterwards
+    h.Step();
+    CHECK(h.fsm.slotState(0) == 2);
+    CHECK(h.fsm.players() == 2);
+}
+
 void TestRateLimiter() {
     std::printf("log rate limiter\n");
     coop::log::RateLimiter r(1000);
@@ -381,6 +399,7 @@ int main() {
     TestGateRefusesOutsideAllowedStates();
     TestTransitionsAreLogged();
     TestRemoveLastCloneReleasesCamera();
+    TestTargetedSlotCreate();
     TestRateLimiter();
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

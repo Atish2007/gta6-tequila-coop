@@ -44,6 +44,11 @@ public:
     void SetClonePad(int cloneIndex, int pad);
     int ClonePadOverride(int cloneIndex) const;
 
+    // Per-player operations (the engine layer was already per-index; the menu
+    // now exposes it): bring ONE clone to the protagonist, and read its health.
+    bool ReuniteOne(int cloneIndex);
+    int CloneHealthPercent(int cloneIndex) const;  // -1 = unknown
+
 private:
     struct Impl;
     Impl* p_;

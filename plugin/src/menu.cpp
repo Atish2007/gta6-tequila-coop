@@ -28,13 +28,13 @@ struct CoopMenu::Impl {
     bool open = false;
     std::uint64_t lastF8Ms = 0;   // window thread only
     std::atomic<int> f8Count{0};  // logged from the fiber
-    // Choice mappings rebuilt every frame; callbacks fired by Handle() use the
-    // PREVIOUS frame's mapping, which matches what is on screen at that moment.
+    // Choice mappings rebuilt every frame; a callback fired by Handle() uses the
+    // PREVIOUS frame's mapping, which is what is on screen at that moment.
     std::vector<int> p1Routes;    // choice index -> route code
     int p1Index = 0;
     std::vector<int> clonePads[3];// choice index -> pad (-1 = auto)
     int cloneIndex[3] = {0, 0, 0};
-    std::uint64_t lastActiveMs[4] = {0, 0, 0, 0};  // stick/button activity per pad
+    std::uint64_t lastActiveMs[4] = {0, 0, 0, 0};
 };
 
 CoopMenu::CoopMenu() : p_(new Impl) {}
@@ -121,15 +121,10 @@ bool CoopMenu::Render(coop::Fsm& fsm, coop::GameWorld& world) {
     p_->menu.SetOpen(true);
     shvi::ui::Page& root = p_->menu.Root();
 
-    root.Section("PLAYERS");
-    root.Button("Add player (P2-P4)", [&fsm] { fsm.RequestPlayer(); });
-    root.Button("Remove last player", [&fsm] {
-        for (int i = 2; i >= 0; --i) if (fsm.RemovePlayer(i)) break;
-    });
-    root.Button("Reunite now", [&fsm] { fsm.RequestReunite(); });
-
-    // P1 device: ONLY what is actually connected (plus keyboard / host default).
-    root.Section("PLAYER 1 INPUT");
+    // ---- P1 card: the protagonist. Always present. --------------------------
+    shvi::ui::Page& p1 = p_->menu.AddPage("PLAYER 1");
+    p1.Section("Protagonist (the game's own player)");
+    p1.Section("INPUT");
     p_->p1Routes.clear();
     std::vector<std::string> p1Options;
     p_->p1Routes.push_back(0); p1Options.push_back("Host default");
@@ -141,17 +136,46 @@ bool CoopMenu::Render(coop::Fsm& fsm, coop::GameWorld& world) {
     p_->p1Index = 0;
     for (int j = 0; j < static_cast<int>(p_->p1Routes.size()); ++j)
         if (p_->p1Routes[j] == route) { p_->p1Index = j; break; }
-    root.Choice("P1 device", &p_->p1Index, p1Options, [this, &world] {
+    p1.Choice("Device", &p_->p1Index, p1Options, [this, &world] {
         const int j = p_->p1Index;
         if (j >= 0 && j < static_cast<int>(p_->p1Routes.size())) world.SetP1Route(p_->p1Routes[j]);
     });
+    p1.Section("ACTIONS");
+    p1.Button("Reunite team here", [&fsm] { fsm.RequestReunite(); });
+    p1.Section("Wiggle a stick: its row shows [active]");
 
-    // Per-clone device rows: registered as soon as the clone is alive.
+    // ---- P2..P4 cards: always present, create/remove inside -----------------
+    shvi::ui::Page* cards[3] = {nullptr, nullptr, nullptr};
     for (int i = 0; i < 3; ++i) {
-        if (!world.CloneAlive(i)) continue;
-        char sec[32];
-        std::snprintf(sec, sizeof(sec), "PLAYER %d", i + 2);
-        root.Section(sec);
+        char title[24];
+        std::snprintf(title, sizeof(title), "PLAYER %d", i + 2);
+        shvi::ui::Page& card = p_->menu.AddPage(title);
+        cards[i] = &card;
+        const int st = fsm.slotState(i);   // 0 empty, 1 creating, 2 live
+        if (st == 0) {
+            card.Section("Not created");
+        } else if (st == 1) {
+            card.Section("Creating...");
+        } else {
+            const int hp = world.CloneHealthPercent(i);
+            char hpline[48];
+            if (hp < 0) std::snprintf(hpline, sizeof(hpline), "Health: unknown");
+            else std::snprintf(hpline, sizeof(hpline), "Health: %d%%", hp);
+            card.Section(hpline);
+            const int cur = world.ClonePad(i);
+            char use[48];
+            std::snprintf(use, sizeof(use), cur < 0 ? "Using: none (no free pad)" : "Using: Controller %d", cur + 1);
+            card.Section(use);
+        }
+
+        card.Section("ACTIONS");
+        if (st == 0) card.Button("Create player", [&fsm, i] { fsm.RequestPlayer(i); });
+        if (st == 2) {
+            card.Button("Bring to me", [&world, i] { world.ReuniteOne(i); });
+            card.Button("Remove this player", [&fsm, i] { fsm.RemovePlayer(i); });
+        }
+
+        card.Section("INPUT");
         p_->clonePads[i].clear();
         std::vector<std::string> opts;
         p_->clonePads[i].push_back(-1); opts.push_back("Auto (lowest free)");
@@ -162,24 +186,45 @@ bool CoopMenu::Render(coop::Fsm& fsm, coop::GameWorld& world) {
         p_->cloneIndex[i] = 0;
         for (int j = 0; j < static_cast<int>(p_->clonePads[i].size()); ++j)
             if (p_->clonePads[i][j] == ov) { p_->cloneIndex[i] = j; break; }
-        char lbl[32];
-        std::snprintf(lbl, sizeof(lbl), "P%d device", i + 2);
-        root.Choice(lbl, &p_->cloneIndex[i], opts, [this, &world, i] {
+        card.Choice("Device", &p_->cloneIndex[i], opts, [this, &world, i] {
             const int j = p_->cloneIndex[i];
             if (j >= 0 && j < static_cast<int>(p_->clonePads[i].size())) world.SetClonePad(i, p_->clonePads[i][j]);
         });
-        const int cur = world.ClonePad(i);
-        char nowl[64];
-        std::snprintf(nowl, sizeof(nowl), cur < 0 ? "Using: none (no free pad)" : "Using: Controller %d", cur + 1);
-        root.Section(nowl);
+        card.Section("Wiggle a stick: its row shows [active]");
     }
+
+    // ---- root: one row per player, always four ------------------------------
+    root.Section("PLAYERS");
+    {
+        const int r = world.P1Route();
+        char lbl[64];
+        if (r == 1) std::snprintf(lbl, sizeof(lbl), "Player 1  (Keyboard)");
+        else if (r >= 3 && r <= 6) std::snprintf(lbl, sizeof(lbl), "Player 1  (Controller %d)", r - 2);
+        else std::snprintf(lbl, sizeof(lbl), "Player 1  (Host default)");
+        root.Submenu(lbl, p1);
+    }
+    for (int i = 0; i < 3; ++i) {
+        const int st = fsm.slotState(i);
+        const int cur = world.ClonePad(i);
+        char state[24];
+        if (st == 0) std::snprintf(state, sizeof(state), "not created");
+        else if (st == 1) std::snprintf(state, sizeof(state), "creating...");
+        else if (cur < 0) std::snprintf(state, sizeof(state), "no pad");
+        else std::snprintf(state, sizeof(state), "Controller %d", cur + 1);
+        char row[64];
+        std::snprintf(row, sizeof(row), "Player %d  (%s)", i + 2, state);
+        root.Submenu(row, *cards[i]);
+    }
+
+    root.Section("TEAM");
+    root.Button("Reunite all now", [&fsm] { fsm.RequestReunite(); });
 
     root.Section("CAMERA");
     root.Button("Toggle dynamic camera", [&fsm] { fsm.ToggleCamera(); });
 
     root.Section("STATUS");
     char line[128];
-    std::snprintf(line, sizeof(line), "State: %s   Players: %d", coop::StateName(fsm.state()), fsm.players());
+    std::snprintf(line, sizeof(line), "State: %s   Players: %d", coop::StateName(fsm.state()), fsm.players() + 1);
     root.Section(line);
     const std::uint64_t cd = fsm.stableCountdownMs();
     if (cd > 0) {
@@ -187,7 +232,6 @@ bool CoopMenu::Render(coop::Fsm& fsm, coop::GameWorld& world) {
         root.Section(line);
     }
     if (fsm.lastError()[0]) root.Section(fsm.lastError());
-    root.Section("Wiggle a stick: its row shows [active]");
     root.Section("F8 close   Enter select   Esc back");
 
     p_->menu.RestorePath(path);
