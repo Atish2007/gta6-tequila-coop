@@ -33,6 +33,13 @@ public:
     // writes (used while the FSM is SUSPENDED across a transition).
     void TickCleanup(bool allowMutate);
 
+    // Per-player control: drive each live clone from its own pad. allowMutate
+    // must be false unless the FSM is ACTIVE, so a transition issues no tasks.
+    void TickControl(bool allowMutate, double dt);
+    void SetP1Route(int code);            // 0 legacy, 1 keyboard, 3..6 controller 1..4
+    int P1Route() const;
+    int ClonePad(int cloneIndex) const;   // -1 = no device assigned
+
 private:
     struct Impl;
     Impl* p_;

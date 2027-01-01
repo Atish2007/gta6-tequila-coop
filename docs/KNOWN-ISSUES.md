@@ -82,3 +82,73 @@ the core lacks the removal bridge and a core patch is the next step.
   Verified indoors + outdoors, near + far: 3/3 confirmed, EXIT 0, no new crash.
 - Remaining (non-blocking, deferred to hardening): overlay_warp_late / recreate
   (display-mode change) still pre-existing; avoid Alt+Enter in probes.
+
+## STEP 3a - per-player input (scope and limits)
+Clones are driven from their own pad through the host bridge; P1 is isolated by
+the HOST to the route we write (Ctrl+1 keyboard, Ctrl+2..5 controller 1..4,
+Ctrl+6 host default). On-foot only: a clone in a vehicle is skipped (vehicle
+control is a later step). Movement uses the prior art's task path (4.5 m navmesh
+target, desired heading + move blend, refresh thresholds 0.22 rad / 35 ms / 340 ms).
+The camera basis sign is CHECKED against (player - camera), not assumed.
+All clone tasks are gated on FSM ACTIVE, so transitions issue nothing.
+
+## Gait (walk / run / sprint) - fixed mapping and analog band
+Prior art maps sprint to A or L3 (story_probe.cpp:1766) and normalises the ped
+move rate (:7386). Our first cut had A = jump, sprint on L3 only, and a flat pace
+curve that reached run at 43% stick, so clones only ever ran. Now A held = sprint,
+X = jump, LB = slow walk, lower 55% of the stick = analog walk, upper = run.
+Move-blend cap is raised to 3.0 only while sprint is held (guarded by
+native_exists). A "coop: P<n> gait=... pace=... stick=..." line is logged on every
+gait change for evidence. Camera-relative movement is BY DESIGN until the shared
+camera lands in step 4.
+
+## Gait input - L3 edge was swallowed (fixed)
+The rising edge was consumed every tick but only used inside the stick-pushed
+branch, so an L3 tap while standing still never changed the gait (log showed only
+gait=walk). Now latched outside the movement test. Cycle corrected to the game's:
+walk -> run -> sprint -> run -> sprint; only standing still returns to walk.
+A raw-button diagnostic ("coop: P<n> buttons=0x....") is logged on every change so
+a missing L3 bit from the host/remapper can be proven rather than guessed.
+
+## ROOT CAUSE - plugin read XInput button bits, host publishes Tequila bits
+Verified in recompdev/tequila v0.8.2 gameinput.rs: MENU 0x1, VIEW 0x2, A 0x4, B 0x8,
+X 0x10, Y 0x20, UP 0x40, DOWN 0x80, LEFT 0x100, RIGHT 0x200, LB 0x400, RB 0x800,
+L3 0x1000, R3 0x2000, L2 0x4000, R2 0x8000. Our reader assumed XInput, so L3 was
+0x0040 (= DPAD UP here) and never fired; the log showed every L3 press as 0x1000.
+Fixed the whole table in input.hpp and pointed the gait at LEFT_STICK.
+Rule for all future plugin input work: never assume a bit layout - read the host.
+
+## Locomotion - short target + task re-issue killed sprint and caused stutter
+The gait logic was correct (log: gait=sprint pace=3.00) but the walk task used a
+4.5 m navmesh target re-issued every <=340 ms. The ped arrived and braked repeatedly
+and each re-issue restarted the sprint ramp, so sprint never built and movement
+stuttered/stopped. TASK_GO_STRAIGHT_TO_COORD on sharp turns also ignored the navmesh
+and snapped direction. Fixed: long reach (18/26/34 m by gait), re-issue only on a
+>0.35 rad turn / gait change / 1.5 s keep-alive, continuous steering via
+SET_PED_DESIRED_HEADING, straight-walk branch removed, 220 ms stop hysteresis.
+Input page pointer is now retried; a transient seqlock miss is not "unavailable".
+
+## ROOT CAUSE - camera rotation is RADIANS, we converted twice
+GET_GAMEPLAY_CAM_ROT returns radians in build 1794606036 (prior art:
+story_probe.cpp:984 wrap_rad(gameplayRotRad.z) and :1088 float yaw = rotRad.z, used
+directly in sin/cos). Our basis multiplied by pi/180 again, so yaw collapsed to ~0
+and forward was pinned to world +Y irrespective of the camera - wrong stick
+directions. Fixed to use rot.z directly; the (player - camera) sign check remains
+and also covers look-behind. A 1 Hz "cam yaw=..rad fwd=(..)" log makes it observable.
+Rule: units are part of the contract - read them from proven code, never assume.
+
+## Locomotion - long navmesh targets projected inside obstacles (fixed)
+story_probe.cpp:7414 keeps the walk target at 4.5 m so it stays on the LOCAL navmesh.
+Our 18/26/34 m targets landed inside buildings: the ped faced the direction but could
+not path (stood turning on left, detoured diagonally on right). Restored 4.5 m plus the
+prior-art refresh thresholds (:4021) and the >1.2 rad straight-walk reversal. The earlier
+stutter came from the ANALOG pace re-issuing the task every 35 ms, not from the short
+target; with the discrete gait the pace is constant and the thresholds are safe.
+New 1 Hz evidence line: "move want=(dx,dy) did=(dx,dy) hdg=.. pace=.." distinguishes a
+blocked path (did~0) from a wrong basis (did in another direction).
+
+## Menu never appeared - rebuilt Menu starts closed (fixed)
+Render() rebuilds shvi::ui::Menu each frame for live labels; the constructor starts
+CLOSED, so the F8 frame drew nothing and the next tick saw IsOpen()==false. Fix:
+SetOpen(true) after every rebuild. F8 is debounced 250 ms (key repeat = extra downs).
+Evidence logs added: "coop menu: F8 received", "open"/"closed", draw-native binding.

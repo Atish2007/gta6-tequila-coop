@@ -1,4 +1,5 @@
 #include "players.hpp"
+#include "input.hpp"
 
 #include "trainer.hpp"  // SDK sample: brings shvi.hpp + nativedb (namespace A) + ui
 
@@ -32,9 +33,23 @@ std::uint64_t NowMs() {
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+float Clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+float WrapRad(float r) {
+    constexpr float kTwoPi = 6.28318530718f;
+    r = std::fmod(r, kTwoPi);
+    if (r < 0.0f) r += kTwoPi;
+    return r;
+}
+
+float AngleDiff(float a, float b) {
+    constexpr float kPi = 3.14159265359f, kTwoPi = 6.28318530718f;
+    return std::fabs(std::fmod(a - b + kPi * 3.0f, kTwoPi) - kPi);
+}
+
 Vec3 SpotNearPlayer(Ref player, int cloneIdx) {
     Vec3 pos = A::GET_ENTITY_COORDS(player, true);
-    if (!Dispatched() || !Finite(pos)) return Vec3{NAN, NAN, NAN};
+    if (!Dispatched() || !Finite(pos)) return Vec3{NAN, NAN, NAN, 0.0f};
     float fx = 1.0f, fy = 0.0f;
     if (shvi::native_exists("GET_ENTITY_FORWARD_VECTOR")) {
         Vec3 fwd = A::GET_ENTITY_FORWARD_VECTOR(player);
@@ -84,6 +99,30 @@ struct GameWorld::Impl {
         std::uint64_t nextAttemptMs = 0;
     };
     Removal removals[3];
+    struct Control {
+        int pad = -1;
+        bool wasMoving = false;
+        bool prevL3 = false;   // L3 rising edge advances the gait
+        bool gaitPending = false;  // latched so a press while standing is not lost
+        int gaitMode = 1;      // 1 walk, 2 run, 3 sprint
+        std::uint16_t lastButtons = 0xFFFFu;  // diagnostic: log the raw mask on change
+        std::uint64_t stopSinceMs = 0;  // stop hysteresis
+        int taskGait = 0;               // gait the current walk task was issued for
+        std::uint64_t lastTaskLogMs = 0;
+        std::uint64_t lastMoveLogMs = 0;
+        float diagX = 0.0f, diagY = 0.0f;
+        float lastHdg = -10.0f;
+        float lastPace = 0.0f;
+        float smoothedPace = 0.0f;
+        std::uint64_t lastTaskMs = 0;
+        int lastGait = 0;  // 1 walk, 2 run, 3 sprint (logged on change)
+    };
+    Control ctrl[3];
+    int p1Route = 0;
+    int loggedPads[3] = {-2, -2, -2};
+    std::uint64_t lastAiLockMs = 0;
+    std::uint64_t lastBasisLogMs = 0;
+    bool bridgeWarned = false;
     void ResetInflight(int i) { if (i >= 0 && i < 3) inflight[i].reset(); }
 };
 
@@ -286,9 +325,292 @@ void GameWorld::TickCleanup(bool allowMutate) {
     }
 }
 
+void GameWorld::SetP1Route(int code) {
+    if (code < 0) code = 0;
+    if (code > 6) code = 6;
+    if (code == 2) code = 0;  // a muted P1 is not reachable from the shortcuts
+    p_->p1Route = code;
+    coop::input::SetRoute(code);
+    char line[112];
+    std::snprintf(line, sizeof(line), "coop: P1 route=%d (0 legacy, 1 keyboard, 3..6 controller 1..4)", code);
+    Log(line);
+}
+
+int GameWorld::P1Route() const { return p_->p1Route; }
+
+int GameWorld::ClonePad(int cloneIndex) const {
+    if (cloneIndex < 0 || cloneIndex > 2) return -1;
+    return p_->ctrl[cloneIndex].pad;
+}
+
+// Per-player control. Reads the host's raw pads and drives each live clone with
+// its own device; the HOST keeps player 1 isolated to the route we selected.
+// Movement mirrors the prior art's proven on-foot path: a short navmesh target
+// (4.5 m), desired heading + move-blend ratio, and a refresh threshold so we do
+// not re-issue a task every tick. No world writes at all unless allowMutate.
+void GameWorld::TickControl(bool allowMutate, double dt) {
+    coop::input::Snapshot snap;
+    if (!coop::input::Read(snap)) {
+        // Only a genuinely absent page is a configuration problem. A transient
+        // seqlock miss is normal and must not be reported as "unavailable".
+        if (!coop::input::Available() && !p_->bridgeWarned) {
+            p_->bridgeWarned = true;
+            Log("coop: host input page absent (host must run with TEQUILA_COOP=1)");
+        }
+        return;
+    }
+    if (dt <= 0.0) dt = 0.016;
+    if (dt > 0.1) dt = 0.1;
+    const std::uint64_t now = NowMs();
+
+    // Reserve P1's device, then give every clone the lowest free connected pad.
+    const int p1Pad = p_->p1Route >= 3 ? p_->p1Route - 3 : -1;
+    bool used[4] = {false, false, false, false};
+    if (p1Pad >= 0 && p1Pad < 4) used[p1Pad] = true;
+    for (int i = 0; i < 3; ++i) {
+        Impl::Control& c = p_->ctrl[i];
+        if (!Valid(p_->live[i])) { c.pad = -1; c.wasMoving = false; continue; }
+        if (c.pad >= 0 && c.pad < 4 && snap.pads[c.pad].connected && !used[c.pad]) {
+            used[c.pad] = true;
+        } else {
+            c.pad = -1;
+            c.wasMoving = false;
+            for (int k = 0; k < 4; ++k) {
+                if (!used[k] && snap.pads[k].connected) { c.pad = k; used[k] = true; break; }
+            }
+        }
+        if (p_->loggedPads[i] != c.pad) {
+            p_->loggedPads[i] = c.pad;
+            char line[96];
+            std::snprintf(line, sizeof(line), "coop: P%d device = controller %d (connected mask %u)",
+                          i + 2, c.pad + 1, static_cast<unsigned>(snap.connected));
+            Log(line);
+        }
+    }
+    if (!allowMutate) return;
+
+    const Ref player = A::PLAYER_PED_ID();
+    if (!Dispatched() || !Valid(player)) return;
+    const Vec3 ppos = A::GET_ENTITY_COORDS(player, true);
+    if (!Dispatched() || !Finite(ppos)) return;
+
+    // Camera-relative 2D basis. GTA headings run clockwise from +Y, so a camera
+    // yaw of z degrees gives forward (-sin z, cos z). The sign convention is
+    // CHECKED, not assumed: the camera looks at the player, so if our forward
+    // points away from (player - camera) we flip it.
+    float fx = 0.0f, fy = 1.0f;
+    bool haveBasis = false;
+    if (shvi::native_exists("GET_GAMEPLAY_CAM_ROT")) {
+        const Vec3 rot = A::GET_GAMEPLAY_CAM_ROT(2);
+        if (Dispatched() && Finite(rot)) {
+            // THIS BUILD RETURNS RADIANS. Verified in the prior art, which names the
+            // value gameplayRotRad / rotRad and feeds it straight to sin/cos
+            // (story_probe.cpp:984 wrap_rad(gameplayRotRad.z) and :1088 float yaw =
+            // rotRad.z). We were multiplying by pi/180 again, which collapsed yaw to
+            // ~0 and pinned "forward" to world +Y no matter where the camera looked -
+            // exactly the wrong-direction symptom reported.
+            const float yaw = rot.z;
+            fx = -std::sin(yaw);
+            fy = std::cos(yaw);
+            haveBasis = true;
+            // The camera looks AT the player, so forward must point along
+            // (player - camera). This also covers look-behind without guessing.
+            if (shvi::native_exists("GET_GAMEPLAY_CAM_COORD")) {
+                const Vec3 cp = A::GET_GAMEPLAY_CAM_COORD();
+                if (Dispatched() && Finite(cp)) {
+                    const float vx = ppos.x - cp.x, vy = ppos.y - cp.y;
+                    if (std::hypot(vx, vy) > 0.5f && (fx * vx + fy * vy) < 0.0f) { fx = -fx; fy = -fy; }
+                }
+            }
+            if (now - p_->lastBasisLogMs >= 1000) {
+                p_->lastBasisLogMs = now;
+                char bl[144];
+                std::snprintf(bl, sizeof(bl), "coop: cam yaw=%.2frad fwd=(%.2f,%.2f) right=(%.2f,%.2f)",
+                              static_cast<double>(yaw), static_cast<double>(fx), static_cast<double>(fy),
+                              static_cast<double>(fy), static_cast<double>(-fx));
+                Log(bl);
+            }
+        }
+    }
+    if (!haveBasis) {
+        const Vec3 f = A::GET_ENTITY_FORWARD_VECTOR(player);
+        if (Dispatched() && Finite(f)) {
+            const float len = std::hypot(f.x, f.y);
+            if (len > 0.001f) { fx = f.x / len; fy = f.y / len; haveBasis = true; }
+        }
+    }
+    if (!haveBasis) return;
+    const float rx = fy, ry = -fx;
+
+    // Keep the city's ambient AI from reclaiming our clones (prior art: every 1 s).
+    if (now - p_->lastAiLockMs >= 1000) {
+        p_->lastAiLockMs = now;
+        for (int i = 0; i < 3; ++i) {
+            if (!Valid(p_->live[i])) continue;
+            if (shvi::native_exists("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS"))
+                A::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(p_->live[i], true);
+            if (shvi::native_exists("SET_PED_KEEP_TASK")) A::SET_PED_KEEP_TASK(p_->live[i], true);
+            // The prior art normalises the ped's move rate (story_probe.cpp:7386);
+            // without it a clone can stay capped below the pace we ask for.
+            if (shvi::native_exists("SET_PED_MOVE_RATE_OVERRIDE")) A::SET_PED_MOVE_RATE_OVERRIDE(p_->live[i], 1.0f);
+        }
+    }
+
+    for (int i = 0; i < 3; ++i) {
+        Impl::Control& c = p_->ctrl[i];
+        const Ref actor = p_->live[i];
+        if (!Valid(actor) || c.pad < 0) continue;
+        if (shvi::native_exists("DOES_ENTITY_EXIST") && !A::DOES_ENTITY_EXIST(actor)) continue;
+        // Vehicles are a later step: never fight the driver's own tasks.
+        if (shvi::native_exists("IS_PED_IN_ANY_VEHICLE") && A::IS_PED_IN_ANY_VEHICLE(actor, false, false, false)) continue;
+        const coop::input::Pad& pad = snap.pads[c.pad];
+        // The game's own model: stick magnitude gives DIRECTION only. Each L3
+        // press advances walk -> run -> sprint. No jump: spamming the jump task
+        // on a ped running a move task crashed the game (removed this step).
+        const bool l3 = pad.Down(coop::input::btn::LeftStick);
+        // Latch the press OUTSIDE the movement test. The old code consumed the
+        // edge every tick but only acted on it while the stick was pushed, so an
+        // L3 tap while standing still was silently lost - that is why the gait
+        // never left walk.
+        if (l3 && !c.prevL3) c.gaitPending = true;
+        c.prevL3 = l3;
+        if (pad.buttons != c.lastButtons) {
+            c.lastButtons = pad.buttons;
+            char b[128];
+            std::snprintf(b, sizeof(b), "coop: P%d buttons=0x%04X (L3 bit=0x1000) stick=%.2f", i + 2,
+                          static_cast<unsigned>(pad.buttons),
+                          static_cast<double>(std::hypot(pad.lx, pad.ly)));
+            Log(b);
+        }
+
+        const float mag = std::hypot(pad.lx, pad.ly);
+        if (mag > 0.05f) {
+            c.stopSinceMs = 0;
+            const Vec3 cpos = A::GET_ENTITY_COORDS(actor, true);
+            if (!Dispatched() || !Finite(cpos)) continue;
+            float dx = fx * pad.ly + rx * pad.lx;
+            float dy = fy * pad.ly + ry * pad.lx;
+            const float len = std::hypot(dx, dy);
+            if (len < 0.001f) continue;
+            dx /= len;
+            dy /= len;
+            const float heading = WrapRad(std::atan2(-dx, dy));
+            // L3 never returns to walk: walk -> run -> sprint -> run -> sprint.
+            // Only a sustained stop resets to walk (see the stop branch below).
+            if (c.gaitPending) {
+                c.gaitPending = false;
+                c.gaitMode = c.gaitMode >= 3 ? 2 : c.gaitMode + 1;
+            }
+            const int gait = c.gaitMode;
+            const float target = Clampf(static_cast<float>(gait), 1.0f, 3.0f);
+            if (gait != c.lastGait) {
+                c.lastGait = gait;
+                char g[128];
+                std::snprintf(g, sizeof(g), "coop: P%d gait=%s pace=%.2f (L3 toggles run/sprint)", i + 2,
+                              gait == 3 ? "sprint" : gait == 2 ? "run" : "walk",
+                              static_cast<double>(target));
+                Log(g);
+                // A ped's own cap can refuse a sprint; raise it to the gait asked.
+                if (shvi::native_exists("SET_PED_MAX_MOVE_BLEND_RATIO"))
+                    shvi::invoke<void>(shvi_engine_hash("SET_PED_MAX_MOVE_BLEND_RATIO"), actor.lo, actor.hi,
+                                       static_cast<float>(gait));
+            }
+            const float alpha = 1.0f - std::exp(-(target > c.smoothedPace ? 12.0f : 16.0f) * static_cast<float>(dt));
+            c.smoothedPace = c.wasMoving ? c.smoothedPace + (target - c.smoothedPace) * alpha : target;
+            const float turn = c.lastHdg >= 0.0f ? AngleDiff(heading, c.lastHdg) : 3.2f;
+            const std::uint64_t elapsed = now - c.lastTaskMs;
+            // The task is a long "keep going that way" order, NOT a 4.5 m hop.
+            // A short target made the ped arrive and brake several times a second,
+            // and re-issuing it restarted the sprint ramp before it could build -
+            // that is why sprint never happened and movement stuttered/stopped.
+            // Continuous steering is SET_PED_DESIRED_HEADING below, so the task only
+            // needs re-issuing on a real turn, a gait change, or a rare keep-alive.
+            // Restore the prior art's PROVEN combination now that the gait is
+            // discrete. Two facts from story_probe.cpp:
+            //  :7414 "Keep the navmesh target close (4.5 m) so it stays on the local
+            //         navmesh near walls/curbs/vehicles instead of projecting inside
+            //         obstacles."  Our 18/26/34 m targets landed inside buildings, so
+            //         the ped faced the direction but could not path -> it stood and
+            //         turned, or detoured diagonally. That is the reported bug.
+            //  :4021 refresh_walk_task: turn>0.22, or 35 ms with turn>0.10 or a pace
+            //         change >0.25, else 340 ms. This did NOT spam in the prior art
+            //         because its pace is stable; ours spammed only while the pace was
+            //         ANALOG. With the discrete gait the pace is constant, so the
+            //         original thresholds are safe again and arrival never happens.
+            const bool gaitChanged = gait != c.taskGait;
+            const bool refresh = !c.wasMoving || c.lastHdg < 0.0f || turn > 0.22f || gaitChanged ||
+                                 (elapsed >= 35 && (turn > 0.10f || std::fabs(target - c.lastPace) > 0.25f)) ||
+                                 elapsed >= 340;
+            if (refresh) {
+                const Vec3 dest{cpos.x + dx * 4.5f, cpos.y + dy * 4.5f, cpos.z, 0.0f};
+                const bool reverse = c.wasMoving && c.lastHdg >= 0.0f && turn > 1.2f;
+                if (reverse && shvi::native_exists("TASK_GO_STRAIGHT_TO_COORD")) {
+                    A::TASK_GO_STRAIGHT_TO_COORD(actor, dest.x, dest.y, dest.z, target, 0, -1, 0, heading, 0.5f, 0);
+                } else if (shvi::native_exists("TASK_GO_TO_COORD_ANY_MEANS")) {
+                    A::TASK_GO_TO_COORD_ANY_MEANS(actor, dest, target, Ref{}, false, 0, 0.0f);
+                }
+                c.lastTaskMs = now;
+                c.lastHdg = heading;
+                c.lastPace = target;
+                c.taskGait = gait;
+            }
+            // Evidence line: what we asked for vs what the ped actually did over the
+            // last second. want ~= did means the task is followed; did ~= 0 means the
+            // path is blocked; a different direction means the basis is wrong.
+            if (c.lastMoveLogMs == 0) {
+                c.lastMoveLogMs = now;
+                c.diagX = cpos.x;
+                c.diagY = cpos.y;
+            } else if (now - c.lastMoveLogMs >= 1000) {
+                char mv[176];
+                std::snprintf(mv, sizeof(mv),
+                              "coop: P%d move want=(%.2f,%.2f) did=(%.2f,%.2f) hdg=%.2f pace=%.2f", i + 2,
+                              static_cast<double>(dx), static_cast<double>(dy),
+                              static_cast<double>(cpos.x - c.diagX), static_cast<double>(cpos.y - c.diagY),
+                              static_cast<double>(heading), static_cast<double>(target));
+                Log(mv);
+                c.lastMoveLogMs = now;
+                c.diagX = cpos.x;
+                c.diagY = cpos.y;
+            }
+            if (shvi::native_exists("SET_PED_DESIRED_HEADING")) A::SET_PED_DESIRED_HEADING(actor, heading);
+            if (shvi::native_exists("SET_PED_DESIRED_MOVE_BLEND_RATIO"))
+                A::SET_PED_DESIRED_MOVE_BLEND_RATIO(actor, c.smoothedPace);
+            c.wasMoving = true;
+        } else if (c.wasMoving) {
+            // Hysteresis: one low sample (deadzone edge, a dropped pad read) must not
+            // stop the ped and reset the gait. Require a sustained release.
+            if (c.stopSinceMs == 0) c.stopSinceMs = now;
+            if (now - c.stopSinceMs < 220) continue;
+            c.wasMoving = false;
+            c.lastHdg = -10.0f;
+            c.smoothedPace = 0.0f;
+            c.lastGait = 0;
+            c.taskGait = 0;
+            c.stopSinceMs = 0;
+            c.lastMoveLogMs = 0;
+            c.gaitMode = 1;  // standing still returns to walk, like the game
+            if (shvi::native_exists("SET_PED_DESIRED_MOVE_BLEND_RATIO")) A::SET_PED_DESIRED_MOVE_BLEND_RATIO(actor, 0.0f);
+            if (shvi::native_exists("TASK_STAND_STILL")) A::TASK_STAND_STILL(actor, -1);
+            else if (shvi::native_exists("CLEAR_PED_TASKS")) A::CLEAR_PED_TASKS(actor, false, false);
+        }
+    }
+}
+
 void GameWorld::CameraOn() { Log("coop: shared camera requested (step 4 wires the pose)"); }
 void GameWorld::CameraOff() { Log("coop: shared camera released"); }
-void GameWorld::InputLegacy() { Log("coop: input route reset to legacy (step 3 wires the bridge)"); }
+void GameWorld::InputLegacy() {
+    p_->p1Route = 0;
+    coop::input::SetRoute(0);
+    coop::input::SetCameraRoute(0);
+    coop::input::SetPassengerCombat(false);
+    for (int i = 0; i < 3; ++i) {
+        p_->ctrl[i].pad = -1;
+        p_->ctrl[i].wasMoving = false;
+        p_->loggedPads[i] = -2;
+    }
+    Log("coop: input routes reset to legacy");
+}
 
 void GameWorld::AbortSpawn() {
     if (p_->spawnIdx >= 0) { p_->ResetInflight(p_->spawnIdx); p_->spawnIdx = -1; }

@@ -35,7 +35,7 @@ if(COOP_BUILD_PLUGIN)
        NOT EXISTS "${SHVI_SOURCE_DIR}/samples/trainer/trainer.hpp")
         message(FATAL_ERROR "SHVI_SOURCE_DIR must contain sdk/include/shvi/shvi.h and samples/trainer/trainer.hpp")
     endif()
-    add_library(gta6_coop MODULE src/main.cpp src/players.cpp)
+    add_library(gta6_coop MODULE src/main.cpp src/players.cpp src/input.cpp src/menu.cpp)
     target_link_libraries(gta6_coop PRIVATE coop_fsm)
     target_include_directories(gta6_coop PRIVATE
         "${SHVI_SOURCE_DIR}/sdk/include"
