@@ -274,5 +274,12 @@ ADR-0002 native-call ABI; exact source line numbers; baseline exe SHA256; 8 GB-c
 - Sprint stall root cause: a movement task not accepted by the engine (dispatched != accepted)
   left the ped braking into its OLD goal ~1.8 s later. Fix: accept-check after issuing, immediate
   re-issue on failure, reach 4.5+pace*3, 250 ms sprint keep-alive. Verified: flips + long sprint, no stall.
-- Known limits: real device NAMES need host page v2; only 2 of 3 physical pads reach the host (mask=3).
+- Known limits: real device NAMES need host page v2 (per-slot identity).
 
+
+## 4-PLAYER VERIFIED - 2027-01-01 (P1 + three clones, each on its own pad)
+- gta6_coop.asi sha256 837DDE9CAFEE95E560E1CDAD798FCEC823FB2C4F96F034B7B06F9AAB6912E158 (host/core unchanged).
+- Three clones spawned; all four players moved independently on their own device.
+- P1 death/respawn: SUSPENDED -> REUNITING -> ACTIVE with players=3, all clones reunited.
+- Three removals, each context=1 mission=1 owner=1 -> confirmed. EXIT 0 after 474 s.
+- Menu: per-clone device rows + [active] probe usable with three clones.

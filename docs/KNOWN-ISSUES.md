@@ -1,4 +1,4 @@
-﻿# KNOWN ISSUES â€” probe phase (2026-12-30)
+# KNOWN ISSUES â€” probe phase (2026-12-30)
 Crashes live in GAME code (larp-image), triggered by the PRIOR-ART probe plugin's
 clone lifecycle, NOT by our host/core/input bridge (R0: 10 min clean, no clones).
 
@@ -167,5 +167,10 @@ its pad is connected and free. Identification: wiggling a stick marks its row
 [active] for 1.5 s. Real device NAMES are deferred: the host assigns bridge slots
 dynamically (verified in patches/tequila-0.8.2-coop.patch, CoopSlots::sample), so a
 plugin-side name table would be a guess; names arrive with a host page v2 carrying
-per-slot identity. Known: only 2 of 3 physical pads reach the host (mask 3) - a
-host/enumeration issue to chase separately.
+per-slot identity.
+
+## RETRACTION 2027-01-01 - the "missing third pad" was not a bug
+Earlier notes claimed only 2 of 3 physical pads reached the host. WRONG: the third
+pad was simply not plugged in during those tests. Verified: XInput, Windows PnP and
+the plugin mask all agreed. No host/enumeration defect exists. Lesson: rule out the
+simplest explanation (ask the operator) before diagnosing a stack.
